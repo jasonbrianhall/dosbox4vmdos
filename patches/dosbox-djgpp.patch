@@ -1,5 +1,75 @@
+diff --git a/src/dos/cdrom.cpp b/src/dos/cdrom.cpp
+index 06d47de..c2615b0 100644
+--- a/src/dos/cdrom.cpp
++++ b/src/dos/cdrom.cpp
+@@ -172,7 +172,7 @@ int CDROM_GetMountType(char* path, int forceCD) {
+ 	
+ 	// Detect ISO
+ 	struct stat file_stat;
+-	if ((stat(path, &file_stat) == 0) && (file_stat.st_mode & S_IFREG)) return 1; 
++	if ((stat(path, &file_stat) == 0) && S_ISREG(file_stat.st_mode)) return 1; 
+ 	return 2;
+ }
+ 
+diff --git a/src/dos/dos_programs.cpp b/src/dos/dos_programs.cpp
+index 4ca3ada..0ab62ad 100644
+--- a/src/dos/dos_programs.cpp
++++ b/src/dos/dos_programs.cpp
+@@ -323,6 +323,12 @@ public:
+ #endif
+ 			}
+ 
++#ifdef __DJGPP__
++			/* D:\ would become D:\/ and the paths under it D:\/GAMES, which
++			   DOS's long-name calls (DOSLFN) refuse: use / throughout */
++			for (std::string::size_type i = 0; i < temp_line.size(); i++)
++				if (temp_line[i] == '\\') temp_line[i] = '/';
++#endif
+ 			if (temp_line[temp_line.size()-1]!=CROSS_FILESPLIT) temp_line+=CROSS_FILESPLIT;
+ 			Bit8u bit8size=(Bit8u) sizes[1];
+ 			if (type=="cdrom") {
+diff --git a/src/dos/drive_local.cpp b/src/dos/drive_local.cpp
+index d2ba17d..4cec419 100644
+--- a/src/dos/drive_local.cpp
++++ b/src/dos/drive_local.cpp
+@@ -259,7 +259,7 @@ again:
+ 		goto again;//No symlinks and such
+ 	}	
+ 
+-	if(stat_block.st_mode & S_IFDIR) find_attr=DOS_ATTR_DIRECTORY;
++	if(S_ISDIR(stat_block.st_mode)) find_attr=DOS_ATTR_DIRECTORY;
+ 	else find_attr=DOS_ATTR_ARCHIVE;
+  	if (~srch_attr & find_attr & (DOS_ATTR_DIRECTORY | DOS_ATTR_HIDDEN | DOS_ATTR_SYSTEM)) goto again;
+ 	
+@@ -294,7 +294,7 @@ bool localDrive::GetFileAttr(char * name,Bit16u * attr) {
+ 	struct stat status;
+ 	if (stat(newname,&status)==0) {
+ 		*attr=DOS_ATTR_ARCHIVE;
+-		if(status.st_mode & S_IFDIR) *attr|=DOS_ATTR_DIRECTORY;
++		if(S_ISDIR(status.st_mode)) *attr|=DOS_ATTR_DIRECTORY;
+ 		return true;
+ 	}
+ 	*attr=0;
+@@ -338,7 +338,7 @@ bool localDrive::TestDir(char * dir) {
+ 		// It has to be a directory !
+ 		struct stat test;
+ 		if (stat(newdir,&test))			return false;
+-		if ((test.st_mode & S_IFDIR)==0)	return false;
++		if (!S_ISDIR(test.st_mode))	return false;
+ 	};
+ 	int temp=access(newdir,F_OK);
+ 	return (temp==0);
+@@ -377,7 +377,7 @@ bool localDrive::FileExists(const char* name) {
+ 	dirCache.ExpandName(newname);
+ 	struct stat temp_stat;
+ 	if(stat(newname,&temp_stat)!=0) return false;
+-	if(temp_stat.st_mode & S_IFDIR) return false;
++	if(S_ISDIR(temp_stat.st_mode)) return false;
+ 	return true;
+ }
+ 
 diff --git a/src/gui/sdlmain.cpp b/src/gui/sdlmain.cpp
-index 282e100e..c603fee4 100644
+index 282e100..37f758d 100644
 --- a/src/gui/sdlmain.cpp
 +++ b/src/gui/sdlmain.cpp
 @@ -50,7 +50,11 @@
@@ -74,8 +144,17 @@ index 282e100e..c603fee4 100644
  	Pbool->Set_help("Avoid usage of symkeys, might not work on all operating systems.");
  }
  
+@@ -1895,7 +1936,7 @@ static void launchcaptures(std::string const& edit) {
+ 	path += file;
+ 	Cross::CreateDir(path);
+ 	struct stat cstat;
+-	if(stat(path.c_str(),&cstat) || (cstat.st_mode & S_IFDIR) == 0) {
++	if(stat(path.c_str(),&cstat) || !S_ISDIR(cstat.st_mode)) {
+ 		printf("%s doesn't exists or isn't a directory.\n",path.c_str());
+ 		exit(1);
+ 	}
 diff --git a/src/misc/cross.cpp b/src/misc/cross.cpp
-index 80b2324b..f5439c01 100644
+index 80b2324..f5439c0 100644
 --- a/src/misc/cross.cpp
 +++ b/src/misc/cross.cpp
 @@ -54,8 +54,21 @@ static void W32_ConfDir(std::string& in,bool create) {
@@ -123,3 +202,16 @@ index 80b2324b..f5439c01 100644
  	W32_ConfDir(in,true);
  	in += "\\DOSBox";
  	mkdir(in.c_str());
+diff --git a/src/shell/shell.cpp b/src/shell/shell.cpp
+index 51141cb..dee8241 100644
+--- a/src/shell/shell.cpp
++++ b/src/shell/shell.cpp
+@@ -421,7 +421,7 @@ public:
+ 				strcat(buffer,line.c_str());
+ 				if (stat(buffer,&test)) continue;
+ 			}
+-			if (test.st_mode & S_IFDIR) {
++			if (S_ISDIR(test.st_mode)) {
+ 				autoexec[12].Install(std::string("MOUNT C \"") + buffer + "\"");
+ 				autoexec[13].Install("C:");
+ 				if(secure) autoexec[14].Install("z:\\config.com -securemode");

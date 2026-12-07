@@ -421,7 +421,7 @@ public:
 				strcat(buffer,line.c_str());
 				if (stat(buffer,&test)) continue;
 			}
-			if (test.st_mode & S_IFDIR) {
+			if (S_ISDIR(test.st_mode)) {
 				autoexec[12].Install(std::string("MOUNT C \"") + buffer + "\"");
 				autoexec[13].Install("C:");
 				if(secure) autoexec[14].Install("z:\\config.com -securemode");

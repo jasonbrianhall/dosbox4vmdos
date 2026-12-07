@@ -1936,7 +1936,7 @@ static void launchcaptures(std::string const& edit) {
 	path += file;
 	Cross::CreateDir(path);
 	struct stat cstat;
-	if(stat(path.c_str(),&cstat) || (cstat.st_mode & S_IFDIR) == 0) {
+	if(stat(path.c_str(),&cstat) || !S_ISDIR(cstat.st_mode)) {
 		printf("%s doesn't exists or isn't a directory.\n",path.c_str());
 		exit(1);
 	}

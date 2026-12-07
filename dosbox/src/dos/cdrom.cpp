@@ -172,7 +172,7 @@ int CDROM_GetMountType(char* path, int forceCD) {
 	
 	// Detect ISO
 	struct stat file_stat;
-	if ((stat(path, &file_stat) == 0) && (file_stat.st_mode & S_IFREG)) return 1; 
+	if ((stat(path, &file_stat) == 0) && S_ISREG(file_stat.st_mode)) return 1; 
 	return 2;
 }
 
