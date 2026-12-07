@@ -259,7 +259,7 @@ again:
 		goto again;//No symlinks and such
 	}	
 
-	if(stat_block.st_mode & S_IFDIR) find_attr=DOS_ATTR_DIRECTORY;
+	if(S_ISDIR(stat_block.st_mode)) find_attr=DOS_ATTR_DIRECTORY;
 	else find_attr=DOS_ATTR_ARCHIVE;
  	if (~srch_attr & find_attr & (DOS_ATTR_DIRECTORY | DOS_ATTR_HIDDEN | DOS_ATTR_SYSTEM)) goto again;
 	
@@ -294,7 +294,7 @@ bool localDrive::GetFileAttr(char * name,Bit16u * attr) {
 	struct stat status;
 	if (stat(newname,&status)==0) {
 		*attr=DOS_ATTR_ARCHIVE;
-		if(status.st_mode & S_IFDIR) *attr|=DOS_ATTR_DIRECTORY;
+		if(S_ISDIR(status.st_mode)) *attr|=DOS_ATTR_DIRECTORY;
 		return true;
 	}
 	*attr=0;
@@ -338,7 +338,7 @@ bool localDrive::TestDir(char * dir) {
 		// It has to be a directory !
 		struct stat test;
 		if (stat(newdir,&test))			return false;
-		if ((test.st_mode & S_IFDIR)==0)	return false;
+		if (!S_ISDIR(test.st_mode))	return false;
 	};
 	int temp=access(newdir,F_OK);
 	return (temp==0);
@@ -377,7 +377,7 @@ bool localDrive::FileExists(const char* name) {
 	dirCache.ExpandName(newname);
 	struct stat temp_stat;
 	if(stat(newname,&temp_stat)!=0) return false;
-	if(temp_stat.st_mode & S_IFDIR) return false;
+	if(S_ISDIR(temp_stat.st_mode)) return false;
 	return true;
 }
 

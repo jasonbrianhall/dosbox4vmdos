@@ -323,6 +323,12 @@ public:
 #endif
 			}
 
+#ifdef __DJGPP__
+			/* D:\ would become D:\/ and the paths under it D:\/GAMES, which
+			   DOS's long-name calls (DOSLFN) refuse: use / throughout */
+			for (std::string::size_type i = 0; i < temp_line.size(); i++)
+				if (temp_line[i] == '\\') temp_line[i] = '/';
+#endif
 			if (temp_line[temp_line.size()-1]!=CROSS_FILESPLIT) temp_line+=CROSS_FILESPLIT;
 			Bit8u bit8size=(Bit8u) sizes[1];
 			if (type=="cdrom") {
