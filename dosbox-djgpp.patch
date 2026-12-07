@@ -1,0 +1,125 @@
+diff --git a/src/gui/sdlmain.cpp b/src/gui/sdlmain.cpp
+index 282e100e..c603fee4 100644
+--- a/src/gui/sdlmain.cpp
++++ b/src/gui/sdlmain.cpp
+@@ -50,7 +50,11 @@
+ #include "cross.h"
+ #include "control.h"
+ 
++#ifdef __DJGPP__
++#define MAPPERFILE "MAPPER.MAP"
++#else
+ #define MAPPERFILE "mapper-" VERSION ".map"
++#endif
+ //#define DISABLE_JOYSTICK
+ 
+ #if C_OPENGL
+@@ -299,6 +303,33 @@ void GFX_SetTitle(Bit32s cycles,Bits frameskip,bool paused){
+ 
+ 	if(paused) strcat(title," PAUSED");
+ 	SDL_WM_SetCaption(title,VERSION);
++#ifdef __DJGPP__
++	/* DOS has no title bar: show what changed on the screen for a moment */
++	{
++		extern Bit8u int10_font_16[256 * 16];
++		static bool shown_once = false;
++		static Bit32s last_cycles = 0;
++		static Bits last_frameskip = 0;
++		static bool last_paused = false, last_auto = false;
++		char msg[80] = {0};
++		SDL12_DOS_SetMessageFont(int10_font_16);
++		if (paused != last_paused) {
++			sprintf(msg, paused ? "Paused" : "Resumed");
++		} else if (internal_cycles != last_cycles || CPU_CycleAutoAdjust != last_auto) {
++			if (CPU_CycleAutoAdjust) sprintf(msg, "CPU speed: max %d%%", internal_cycles);
++			else sprintf(msg, "CPU speed: %d cycles", internal_cycles);
++		} else if (internal_frameskip != last_frameskip) {
++			sprintf(msg, "Frameskip: %d", (int)internal_frameskip);
++		}
++		/* not for the first title, at start-up */
++		if (msg[0] && shown_once) SDL12_DOS_ShowMessage(msg, paused ? 0x7fffffff : 2000);
++		shown_once = true;
++		last_paused = paused;
++		last_cycles = internal_cycles;
++		last_auto = CPU_CycleAutoAdjust;
++		last_frameskip = internal_frameskip;
++	}
++#endif
+ }
+ 
+ static unsigned char logo[32*32*4]= {
+@@ -1722,7 +1753,12 @@ void Config_Add_SDL() {
+ 	Prop_int* Pint;
+ 	Prop_multival* Pmulti;
+ 
++	#ifdef __DJGPP__
++	/* DOS: there is only the whole screen */
++	Pbool = sdl_sec->Add_bool("fullscreen",Property::Changeable::Always,true);
++#else
+ 	Pbool = sdl_sec->Add_bool("fullscreen",Property::Changeable::Always,false);
++#endif
+ 	Pbool->Set_help("Start dosbox directly in fullscreen. (Press ALT-Enter to go back)");
+ 
+ 	Pbool = sdl_sec->Add_bool("fulldouble",Property::Changeable::Always,false);
+@@ -1778,7 +1814,12 @@ void Config_Add_SDL() {
+ 	Pstring = sdl_sec->Add_path("mapperfile",Property::Changeable::Always,MAPPERFILE);
+ 	Pstring->Set_help("File used to load/save the key/event mappings from. Resetmapper only works with the default value.");
+ 
++	#ifdef __DJGPP__
++	/* DOS: the SDL shim gives US-layout key symbols by position */
++	Pbool = sdl_sec->Add_bool("usescancodes",Property::Changeable::Always,false);
++#else
+ 	Pbool = sdl_sec->Add_bool("usescancodes",Property::Changeable::Always,true);
++#endif
+ 	Pbool->Set_help("Avoid usage of symkeys, might not work on all operating systems.");
+ }
+ 
+diff --git a/src/misc/cross.cpp b/src/misc/cross.cpp
+index 80b2324b..f5439c01 100644
+--- a/src/misc/cross.cpp
++++ b/src/misc/cross.cpp
+@@ -54,8 +54,21 @@ static void W32_ConfDir(std::string& in,bool create) {
+ }
+ #endif
+ 
++#ifdef __DJGPP__
++/* DOS: the configuration lives next to DOSBOX.EXE */
++extern char **__crt0_argv;
++static void DOS_ExeDir(std::string& in) {
++	in = (__crt0_argv && __crt0_argv[0]) ? __crt0_argv[0] : "";
++	std::string::size_type p = in.find_last_of("/\\:");
++	in = (p == std::string::npos) ? std::string(".") : in.substr(0, p + (in[p] == ':' ? 1 : 0));
++	if (in.empty()) in = ".";
++}
++#endif
++
+ void Cross::GetPlatformConfigDir(std::string& in) {
+-#ifdef WIN32
++#ifdef __DJGPP__
++	DOS_ExeDir(in);
++#elif defined(WIN32)
+ 	W32_ConfDir(in,false);
+ 	in += "\\DOSBox";
+ #elif defined(MACOSX)
+@@ -69,7 +82,9 @@ void Cross::GetPlatformConfigDir(std::string& in) {
+ }
+ 
+ void Cross::GetPlatformConfigName(std::string& in) {
+-#ifdef WIN32
++#ifdef __DJGPP__
++#define DEFAULT_CONFIG_FILE "DOSBOX.CNF"
++#elif defined(WIN32)
+ #define DEFAULT_CONFIG_FILE "dosbox-" VERSION ".conf"
+ #elif defined(MACOSX)
+ #define DEFAULT_CONFIG_FILE "DOSBox " VERSION " Preferences"
+@@ -80,7 +95,9 @@ void Cross::GetPlatformConfigName(std::string& in) {
+ }
+ 
+ void Cross::CreatePlatformConfigDir(std::string& in) {
+-#ifdef WIN32
++#ifdef __DJGPP__
++	DOS_ExeDir(in);
++#elif defined(WIN32)
+ 	W32_ConfDir(in,true);
+ 	in += "\\DOSBox";
+ 	mkdir(in.c_str());
