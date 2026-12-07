@@ -13,6 +13,9 @@
 #include <SDL3/SDL.h>
 #include <stdarg.h>
 #include <stdio.h>
+#ifdef __DJGPP__
+#include <dpmi.h>
+#endif
 
 #define SDL12_IMPL
 #include "SDL.h"
@@ -617,12 +620,40 @@ void SDL12_WM_SetIcon(SDL12_Surface *icon, Uint8 *mask) { (void)icon; (void)mask
 int  SDL12_WM_IconifyWindow(void) { return 0; }
 int  SDL12_WM_ToggleFullScreen(SDL12_Surface *s) { (void)s; return 0; }
 
+/* A grabbed mouse: motion as the mouse driver's own counters (INT 33h
+   function 0Bh, mickeys since the last call), read here, as an OS gives a
+   grabbed mouse's raw motion. SDL3's DOS mouse reports the driver's cursor
+   position instead (function 3), which stops at the edges of the range the
+   driver keeps it in, so a program counting motion from it (DOSBox) loses
+   whatever goes past them. */
 static SDL12_GrabMode grab = SDL12_GRAB_OFF;
+static Uint64 mickey_poll;
+
+static int read_mickeys(int *dx, int *dy)
+{
+#ifdef __DJGPP__
+    __dpmi_regs r;
+    memset(&r, 0, sizeof(r));
+    r.x.ax = 0x0B;
+    __dpmi_int(0x33, &r);
+    *dx = (Sint16)r.x.cx;
+    *dy = (Sint16)r.x.dx;
+    return 1;
+#else
+    *dx = *dy = 0;
+    return 0;
+#endif
+}
+
 SDL12_GrabMode SDL12_WM_GrabInput(SDL12_GrabMode mode)
 {
-    /* DOS has only the one screen; the mouse driver already reports motion
-       as mickeys, which is what a grabbed mouse gives */
-    if (mode != SDL12_GRAB_QUERY) grab = mode;
+    if (mode != SDL12_GRAB_QUERY) {
+        if (mode == SDL12_GRAB_ON && grab != SDL12_GRAB_ON) {
+            int dx, dy;
+            read_mickeys(&dx, &dy);     /* start counting from now */
+        }
+        grab = mode;
+    }
     return grab;
 }
 
@@ -963,12 +994,37 @@ static void q_remove(int idx)   /* idx: 0..q_count-1 from head */
     q_count--;
 }
 
+static void poll_grabbed_mouse(void)
+{
+    SDL12_Event o;
+    int dx, dy, w, h;
+    Uint64 now;
+    if (grab != SDL12_GRAB_ON || !screen) return;
+    now = SDL_GetTicks();
+    if (now - mickey_poll < 5) return;   /* each read is a trip to real mode */
+    mickey_poll = now;
+    if (!read_mickeys(&dx, &dy) || (dx == 0 && dy == 0)) return;
+    w = screen->pub.w; h = screen->pub.h;
+    mouse_x += dx; mouse_y += dy;
+    if (mouse_x < 0) mouse_x = 0;
+    if (mouse_y < 0) mouse_y = 0;
+    if (mouse_x >= w) mouse_x = w - 1;
+    if (mouse_y >= h) mouse_y = h - 1;
+    memset(&o, 0, sizeof(o));
+    o.type = SDL12_MOUSEMOTION;
+    o.motion.state = mouse_buttons;
+    o.motion.x = (Uint16)mouse_x; o.motion.y = (Uint16)mouse_y;
+    o.motion.xrel = (Sint16)dx; o.motion.yrel = (Sint16)dy;
+    q_push(&o);
+}
+
 /* converts and queues what SDL3 has */
 static void pump(void)
 {
     SDL_Event e;
     SDL12_Event o;
     osd_tick();
+    poll_grabbed_mouse();
     while (q_count < QSIZE - 2 && SDL_PollEvent(&e)) {
         memset(&o, 0, sizeof(o));
         switch (e.type) {
@@ -994,6 +1050,7 @@ static void pump(void)
         }
         case SDL_EVENT_MOUSE_MOTION: {
             int x = (int)e.motion.x - scr_ox, y = (int)e.motion.y - scr_oy;
+            if (grab == SDL12_GRAB_ON) break;   /* poll_grabbed_mouse() has it */
             int w = screen ? screen->pub.w : 640, h = screen ? screen->pub.h : 480;
             if (x < 0) x = 0;
             if (y < 0) y = 0;

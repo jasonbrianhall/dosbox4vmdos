@@ -62,6 +62,7 @@ jobs:
       - name: Package
         run: |
           nasm -f bin -o build/dist/DOSBOX/SPEED.COM test/speed.asm
+          nasm -f bin -o build/dist/DOSBOX/MOUSE.COM test/mouse.asm
           mkdir -p out
           (cd build/dist && zip -9 -r ../../out/DOSBOX.ZIP DOSBOX)
           cp dosbox.exe out/DOSBOX.EXE

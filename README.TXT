@@ -30,7 +30,8 @@ Tree
     djgpp.djl      DJGPP's linker script, .gnu.linkonce.b.* moved into .data
                    (else all 30 MB of .bss is stored in the EXE)
     compat/        libgen.h, which DJGPP lacks (empty)
-    test/          SPEED.COM: loops per second, as a CPU-timed game sees it
+    test/          SPEED.COM: loops per second, as a CPU-timed game sees it;
+                   MOUSE.COM: the INT 33h mouse position and buttons
     tools/         get-djgpp.sh
 
 The DOSBox patch: DOSBOX.CNF and MAPPER.MAP next to DOSBOX.EXE,
