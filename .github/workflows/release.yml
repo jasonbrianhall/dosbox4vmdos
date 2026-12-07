@@ -1,0 +1,120 @@
+# Builds DOSBOX.EXE (DJGPP, for vmdos) and publishes it as a GitHub release
+# named by date (UTC): v20261207, and v20261207a, v20261207b, ... for further
+# releases the same day. Pushing a tag (git tag v1.0 && git push origin v1.0)
+# makes a full release under that tag's name; pushes to main and runs by hand
+# make pre-releases. Pull requests are only built.
+name: release
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ 'v*' ]          # a full release (path filters don't apply to tags)
+    paths:
+      - '**.cpp'
+      - '**.h'
+      - '**.c'
+      - '**.asm'
+      - 'Makefile'
+      - 'djgpp.djl'
+      - 'tools/**'
+      - 'cwsdpmi/**'
+      - 'README.TXT'
+      - '.github/workflows/**'
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    concurrency: release   # two runs on one day must not pick the same name
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0    # tags, to pick the next free release name
+
+      - name: Tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends make curl bzip2 python3 zip nasm
+
+      # the DJGPP cross compiler (tools/get-djgpp.sh puts it in deps/djgpp)
+      - name: Cache deps/
+        id: deps
+        uses: actions/cache@v4
+        with:
+          path: deps
+          key: djgpp-${{ hashFiles('tools/get-djgpp.sh') }}
+
+      - name: Build
+        run: |
+          make -j"$(nproc)" dist
+          # .bss must not be stored in the EXE (djgpp.djl): it would be ~34 MB
+          size=$(stat -c %s dosbox.exe)
+          echo "dosbox.exe: $size bytes"
+          [ "$size" -lt 10000000 ] || { echo 'dosbox.exe is too big: .bss stored in the file?'; exit 1; }
+          # an MZ stub (CWSDSTUB) followed by the go32 COFF image
+          [ "$(head -c 2 dosbox.exe)" = MZ ] || { echo 'dosbox.exe has no MZ header'; exit 1; }
+
+      - name: Package
+        run: |
+          nasm -f bin -o build/dist/DOSBOX/SPEED.COM test/speed.asm
+          mkdir -p out
+          (cd build/dist && zip -9 -r ../../out/DOSBOX.ZIP DOSBOX)
+          cp dosbox.exe out/DOSBOX.EXE
+          (cd out && sha256sum * > SHA256SUMS)
+          unzip -l out/DOSBOX.ZIP
+          ls -l out
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dosbox4vmdos
+          path: out/
+
+      - name: Publish
+        if: github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            tag="$GITHUB_REF_NAME"; flags="--latest"   # the pushed tag: a full release
+          else
+            # named by date (UTC): v20261207, then v20261207a, b, c, ...
+            base="v$(date -u +%Y%m%d)"
+            taken="$(git ls-remote --tags origin "refs/tags/${base}*" | sed 's#.*refs/tags/##; s#\^{}$##')
+          $(gh release list --limit 1000 --json tagName -q '.[].tagName')"
+            tag=""
+            for s in "" {a..z}; do
+              if ! grep -qxF "$base$s" <<<"$taken"; then tag="$base$s"; break; fi
+            done
+            [ -n "$tag" ] || { echo "no free release name left for $base"; exit 1; }
+            flags="--prerelease"
+          fi
+          echo "release: $tag"
+          cat > notes.md <<EOF
+          DOSBox for MS-DOS (DJGPP), for vmdos (commit ${GITHUB_SHA::7}).
+
+          For games that time themselves by the CPU and run too fast under vmdos
+          (The Oregon Trail, ...): DOSBox's \`cycles=\` pins the speed.
+
+          **Install:** unzip **DOSBOX.ZIP** onto C:\\ (it makes C:\\DOSBOX), then:
+
+          \`\`\`
+          C:\\DOSBOX> DOSBOX
+          Z:\\> MOUNT C C:/GAMES
+          Z:\\> C:
+          \`\`\`
+
+          Set \`cycles=\` in DOSBOX.CNF (written next to DOSBOX.EXE on the first run), or use
+          Ctrl+F11 / Ctrl+F12 while it runs; the new speed shows in the top-right corner.
+
+          SPEED.COM (in the zip) prints loops per second, as a CPU-timed game sees it:
+          run it in vmdos and inside DOSBox to compare.
+
+          DOSBOX.EXE alone is attached too. It has CWSDPMI's stub in front, so it uses
+          vmdos's DPMI host (or HDPMI32, Windows 9x), else CWSDPMI.EXE next to it.
+          EOF
+          gh release create "$tag" out/* --title "dosbox4vmdos $tag" --notes-file notes.md --target "$GITHUB_SHA" $flags
