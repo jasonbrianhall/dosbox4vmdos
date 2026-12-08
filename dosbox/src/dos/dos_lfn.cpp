@@ -1040,3 +1040,38 @@ bool DOS_LFN_LongNames(Bit8u drive, const char* shortdir, std::vector<std::pair<
 			out.push_back(std::make_pair(list[i].shortname, list[i].longname));
 	return true;
 }
+
+/* For DOSBox's shell (MKDIR, RMDIR, REN, DEL, COPY): the same as the
+   INT 21h calls, on long or 8.3 names */
+bool DOS_LFN_Active(void) {
+	return LFN_Active();
+}
+
+bool DOS_LFN_MakeDir(const char* name) {
+	return LFN_MakeDir(name);
+}
+
+bool DOS_LFN_RemoveDir(const char* name) {
+	return LFN_RemoveDir(name);
+}
+
+bool DOS_LFN_Rename(const char* oldname, const char* newname) {
+	return LFN_Rename(oldname, newname);
+}
+
+bool DOS_LFN_Delete(const char* name) {
+	return LFN_Unlink(name, true, 0xff, 0);
+}
+
+/* A file to write: X:\8.3 of it, made (empty) on the host first when its
+   name is a new long one */
+bool DOS_LFN_PrepareCreate(const char* name, char* out, size_t size) {
+	LFN_Path path;
+	if (!LFN_Resolve(name, path)) return false;
+	if (path.root || (path.found && path.isDir)) { DOS_SetError(DOSERR_ACCESS_DENIED); return false; }
+	if (!path.found && LFN_NeedsHost(path) && !LFN_HostCreate(path, false)) return false;
+	std::string s = path.ShortDos();
+	if (s.size() >= size) { DOS_SetError(DOSERR_PATH_NOT_FOUND); return false; }
+	strcpy(out, s.c_str());
+	return true;
+}
