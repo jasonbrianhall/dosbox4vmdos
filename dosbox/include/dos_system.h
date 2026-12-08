@@ -21,6 +21,7 @@
 #define DOSBOX_DOS_SYSTEM_H
 
 #include <vector>
+#include <string>
 #ifndef DOSBOX_DOSBOX_H
 #include "dosbox.h"
 #endif
@@ -165,6 +166,14 @@ public:
 	void		DeleteEntry			(const char* path, bool ignoreLastDir = false);
 
 	void		EmptyCache			(void);
+	/* Long file names (INT 21h AX=71xxh): every entry of the host directory
+	   path (with its trailing separator), its 8.3 alias and its long name */
+	struct LongNameEntry {
+		std::string shortname;
+		std::string longname;
+		bool isDir;
+	};
+	bool		ListLongNames		(const char* path, std::vector<LongNameEntry>& entries);
 	void		SetLabel			(const char* name,bool cdrom,bool allowupdate);
 	char*		GetLabel			(void) { return label; };
 

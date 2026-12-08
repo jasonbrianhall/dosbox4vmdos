@@ -767,6 +767,10 @@ void DOSBOX_Init(void) {
 	Pbool = secprop->Add_bool("umb",Property::Changeable::WhenIdle,true);
 	Pbool->Set_help("Enable UMB support.");
 
+	Pbool = secprop->Add_bool("lfn",Property::Changeable::WhenIdle,true);
+	Pbool->Set_help("Enable long file names for programs (the Windows 95 INT 21h AX=71xxh calls,\n"
+		"as DOSLFN gives them): long names of files on mounted directories.");
+
 	secprop->AddInitFunction(&DOS_KeyboardLayout_Init,true);
 	Pstring = secprop->Add_string("keyboardlayout",Property::Changeable::WhenIdle, "auto");
 	Pstring->Set_help("Language code of the keyboard layout (or none).");
