@@ -293,7 +293,7 @@ SRCS = \
   src/hardware/serialport/serialdummy.cpp src/hardware/serialport/serialport.cpp \
   src/hardware/serialport/misc_util.cpp src/hardware/serialport/directserial.cpp \
   src/hardware/serialport/libserial.cpp src/hardware/serialport/softmodem.cpp \
-  src/hardware/serialport/nullmodem.cpp \
+  src/hardware/serialport/nullmodem.cpp src/hardware/serialport/sdlnet_dos.cpp \
   src/ints/mouse.cpp src/ints/xms.cpp src/ints/ems.cpp src/ints/int10.cpp src/ints/int10_char.cpp \
   src/ints/int10_memory.cpp src/ints/int10_misc.cpp src/ints/int10_modes.cpp src/ints/int10_vesa.cpp \
   src/ints/int10_pal.cpp src/ints/int10_put_pixel.cpp src/ints/int10_video_state.cpp \

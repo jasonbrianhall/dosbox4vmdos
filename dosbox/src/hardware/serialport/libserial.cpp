@@ -706,3 +706,151 @@ bool SERIAL_setCommParameters(COMPORT port,
 	return true;
 }
 #endif
+
+#ifdef __DJGPP__
+/* MS-DOS: the PC's UART itself (8250/16450/16550), by its I/O ports, polled:
+   DOSBox's directserial asks every millisecond. COM1-COM4 are where the BIOS
+   data area says (under vmdos, the UARTs it gives DOS: serial=dos for COM1,
+   PCI serial cards too); realport: also takes a base address (realport:2F8).
+   The UART's interrupts stay off while DOSBox has it, and what was there is
+   put back on close. */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <pc.h>
+#include <time.h>
+#include <go32.h>
+#include <sys/farptr.h>
+
+struct _COMPORT {
+	unsigned base;
+	unsigned char ier, mcr, lcr, dll, dlm;
+};
+
+static char serial_err[100];
+
+static bool uart_there(unsigned b) {
+	if (inportb(b + 5) == 0xff) return false;
+	unsigned char old = inportb(b + 7);
+	outportb(b + 7, 0x5a); bool ok = inportb(b + 7) == 0x5a;
+	outportb(b + 7, 0xa5); ok = ok && inportb(b + 7) == 0xa5;
+	outportb(b + 7, old);
+	return ok;
+}
+
+bool SERIAL_open(const char* portname, COMPORT* port) {
+	unsigned base = 0;
+	if (!strncasecmp(portname, "COM", 3) && portname[3] >= '1' && portname[3] <= '4' && !portname[4]) {
+		int n = portname[3] - '1';
+		base = _farpeekw(_dos_ds, 0x400 + 2 * n);
+		if (!base) {
+			snprintf(serial_err, sizeof serial_err, "%s: the BIOS lists no such port%s",
+				portname, n == 0 ? " (under vmdos, COM1 is DOS's with serial=dos)" : "");
+			return false;
+		}
+	} else {
+		char* end;
+		base = (unsigned)strtoul(portname, &end, 16);
+		if (*end || base < 0x100 || base > 0xfff8) {
+			snprintf(serial_err, sizeof serial_err, "%s: give COM1-COM4 or a base address (2F8)", portname);
+			return false;
+		}
+	}
+	if (!uart_there(base)) {
+		snprintf(serial_err, sizeof serial_err, "%s: no UART at %Xh", portname, base);
+		return false;
+	}
+	COMPORT cp = (COMPORT)malloc(sizeof(*cp));
+	if (!cp) { snprintf(serial_err, sizeof serial_err, "out of memory"); return false; }
+	cp->base = base;
+	cp->ier = inportb(base + 1);
+	cp->mcr = inportb(base + 4);
+	cp->lcr = inportb(base + 3);
+	outportb(base + 3, cp->lcr | 0x80);
+	cp->dll = inportb(base); cp->dlm = inportb(base + 1);
+	outportb(base + 3, cp->lcr & 0x7f);
+	outportb(base + 1, 0);                      // no interrupts: polled
+	outportb(base + 2, 0x07);                   // FIFOs on and cleared (a 16550's 16 bytes)
+	outportb(base + 2, 0xc1);                   // receive trigger 14
+	outportb(base + 4, (cp->mcr & 0x03) | 0x08);   // DTR/RTS as they were, OUT2
+	(void)inportb(base + 5); (void)inportb(base + 6); (void)inportb(base);
+	*port = cp;
+	return true;
+}
+
+void SERIAL_close(COMPORT port) {
+	unsigned b = port->base;
+	outportb(b + 3, 0x80);
+	outportb(b, port->dll); outportb(b + 1, port->dlm);
+	outportb(b + 3, port->lcr & 0x7f);
+	outportb(b + 4, port->mcr);
+	outportb(b + 1, port->ier);
+	free(port);
+}
+
+void SERIAL_getErrorString(char* buffer, int length) {
+	snprintf(buffer, length, "%s", serial_err[0] ? serial_err : "unknown error");
+}
+
+void SERIAL_setDTR(COMPORT port, bool value) {
+	unsigned char m = inportb(port->base + 4);
+	outportb(port->base + 4, value ? (m | 0x01) : (m & ~0x01));
+}
+
+void SERIAL_setRTS(COMPORT port, bool value) {
+	unsigned char m = inportb(port->base + 4);
+	outportb(port->base + 4, value ? (m | 0x02) : (m & ~0x02));
+}
+
+void SERIAL_setBREAK(COMPORT port, bool value) {
+	unsigned char l = inportb(port->base + 3);
+	outportb(port->base + 3, value ? (l | 0x40) : (l & ~0x40));
+}
+
+// CTS, DSR, RI, CD: the modem status register's own bits
+int SERIAL_getmodemstatus(COMPORT port) {
+	return inportb(port->base + 6) & (SERIAL_CTS | SERIAL_DSR | SERIAL_RI | SERIAL_CD);
+}
+
+bool SERIAL_sendchar(COMPORT port, char data) {
+	// room in the transmitter: at 300 baud a byte takes 33 ms, so wait up to 50
+	uclock_t t0 = uclock();
+	while (!(inportb(port->base + 5) & 0x20))
+		if (uclock() - t0 > UCLOCKS_PER_SEC / 20) return false;
+	outportb(port->base, (unsigned char)data);
+	return true;
+}
+
+// 0: nothing; else 0x10000 | errors << 8 | the byte (the errors are the
+// line status register's own bits: overrun, parity, framing, break)
+int SERIAL_getextchar(COMPORT port) {
+	unsigned char lsr = inportb(port->base + 5);
+	if (!(lsr & 0x01)) return 0;
+	unsigned char c = inportb(port->base);
+	int err = lsr & (SERIAL_BREAK_ERR | SERIAL_FRAMING_ERR | SERIAL_PARITY_ERR | SERIAL_OVERRUN_ERR);
+	return 0x10000 | (err << 8) | c;
+}
+
+bool SERIAL_setCommParameters(COMPORT port,
+			int baudrate, char parity, int stopbits, int length) {
+	if (baudrate <= 0 || baudrate > 115200 || length < 5 || length > 8) return false;
+	unsigned div = 115200 / baudrate;
+	if (!div) div = 1;
+	unsigned char lcr = (unsigned char)(length - 5);
+	if (stopbits == SERIAL_2STOP || stopbits == SERIAL_15STOP) lcr |= 0x04;
+	switch (parity) {
+	case 'n': break;
+	case 'o': lcr |= 0x08; break;
+	case 'e': lcr |= 0x18; break;
+	case 'm': lcr |= 0x28; break;
+	case 's': lcr |= 0x38; break;
+	default: return false;
+	}
+	unsigned b = port->base;
+	unsigned char brk = inportb(b + 3) & 0x40;
+	outportb(b + 3, 0x80);
+	outportb(b, div & 0xff); outportb(b + 1, div >> 8);
+	outportb(b + 3, lcr | brk);
+	return true;
+}
+#endif

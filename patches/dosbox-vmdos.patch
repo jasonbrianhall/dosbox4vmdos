@@ -1,0 +1,1327 @@
+diff --git a/dosbox/include/ipxhost.h b/dosbox/include/ipxhost.h
+new file mode 100644
+index 0000000..8f78474
+--- /dev/null
++++ b/dosbox/include/ipxhost.h
+@@ -0,0 +1,21 @@
++/* DOSBox's IPX on the PC's own IPX driver (MS-DOS build): what a game in
++   DOSBox sends goes out through the IPX driver DOSBox was started on
++   (VMIPX under vmdos, or any Novell-style IPX driver), and what that driver
++   receives on the game's sockets comes back in. With vmdos's IPXNET bridge
++   (VMIPXBOX CONNECT / SERVER), that reaches DOSBox IPXNET players over UDP. */
++#ifndef DOSBOX_IPXHOST_H
++#define DOSBOX_IPXHOST_H
++
++#include "dosbox.h"
++
++bool  IPXHOST_Init(void);                   // an IPX driver is there (and set up for)
++void  IPXHOST_Shutdown(void);               // every socket closed, DOS memory freed
++bool  IPXHOST_Active(void);
++bool  IPXHOST_GetAddress(Bit8u addr[10]);   // network (4), node (6)
++Bit8u IPXHOST_Open(Bit16u sock);            // socket in host order: 0 ok, else the driver's error
++void  IPXHOST_Close(Bit16u sock);
++bool  IPXHOST_Send(const Bit8u* pkt, Bit16u len, const Bit8u imm[6]);
++void  IPXHOST_Poll(void (*deliver)(Bit8u* pkt, Bit16s len));   // received packets, in order
++int   IPXHOST_OpenCount(void);
++
++#endif
+diff --git a/dosbox/src/dos/drive_local.cpp b/dosbox/src/dos/drive_local.cpp
+index 4cec419..0e39180 100644
+--- a/dosbox/src/dos/drive_local.cpp
++++ b/dosbox/src/dos/drive_local.cpp
+@@ -29,6 +29,16 @@
+ #include "support.h"
+ #include "cross.h"
+ #include "inout.h"
++#ifdef __DJGPP__
++/* DJGPP's stdio would read a whole 16 KB buffer for each small read after a
++   seek, and a seek costs it three DOS calls: a game reading its data file in
++   small pieces (Duke3D's GRP) read many times the file. The files are
++   unbuffered here and read, written and seeked on the handle itself: one DOS
++   call each, for just what the game asked, as on DOS. */
++#include <unistd.h>
++#include <io.h>
++#endif
++#include "djfstat.h"
+ 
+ 
+ bool localDrive::FileCreate(DOS_File * * file,char * name,Bit16u /*attributes*/) {
+@@ -438,9 +448,15 @@ bool localFile::Read(Bit8u * data,Bit16u * size) {
+ 		DOS_SetError(DOSERR_ACCESS_DENIED);
+ 		return false;
+ 	}
++#ifdef __DJGPP__
++	last_action=READ;
++	int got = read(fileno(fhandle),data,*size);
++	*size = got > 0 ? (Bit16u)got : 0;
++#else
+ 	if (last_action==WRITE) fseek(fhandle,ftell(fhandle),SEEK_SET);
+ 	last_action=READ;
+ 	*size=(Bit16u)fread(data,1,*size,fhandle);
++#endif
+ 	/* Fake harddrive motion. Inspector Gadget with soundblaster compatible */
+ 	/* Same for Igor */
+ 	/* hardrive motion => unmask irq 2. Only do it when it's masked as unmasking is realitively heavy to emulate */
+@@ -455,6 +471,14 @@ bool localFile::Write(Bit8u * data,Bit16u * size) {
+ 		DOS_SetError(DOSERR_ACCESS_DENIED);
+ 		return false;
+ 	}
++#ifdef __DJGPP__
++	last_action=WRITE;
++	int fd = fileno(fhandle);
++	if(*size==0) return !ftruncate(fd,lseek(fd,0,SEEK_CUR));
++	int put = write(fd,data,*size);
++	*size = put > 0 ? (Bit16u)put : 0;
++	return true;
++#else
+ 	if (last_action==READ) fseek(fhandle,ftell(fhandle),SEEK_SET);
+ 	last_action=WRITE;
+ 	if(*size==0){  
+@@ -465,6 +489,7 @@ bool localFile::Write(Bit8u * data,Bit16u * size) {
+ 		*size=(Bit16u)fwrite(data,1,*size,fhandle);
+ 		return true;
+     }
++#endif
+ }
+ 
+ bool localFile::Seek(Bit32u * pos,Bit32u type) {
+@@ -477,6 +502,16 @@ bool localFile::Seek(Bit32u * pos,Bit32u type) {
+ 	//TODO Give some doserrorcode;
+ 		return false;//ERROR
+ 	}
++#ifdef __DJGPP__
++	{
++		int fd = fileno(fhandle);
++		off_t r = lseek(fd,*reinterpret_cast<Bit32s*>(pos),seektype);
++		// Out of file range: to the end (Black Thorne), as below
++		if (r < 0) r = lseek(fd,0,SEEK_END);
++		*pos = (Bit32u)r;
++		return true;
++	}
++#endif
+ 	int ret=fseek(fhandle,*reinterpret_cast<Bit32s*>(pos),seektype);
+ 	if (ret!=0) {
+ 		// Out of file range, pretend everythings ok 
+@@ -511,6 +546,9 @@ Bit16u localFile::GetInformation(void) {
+ 
+ localFile::localFile(const char* _name, FILE * handle) {
+ 	fhandle=handle;
++#ifdef __DJGPP__
++	if (fhandle) setvbuf(fhandle,NULL,_IONBF,0);
++#endif
+ 	open=true;
+ 	UpdateDateTimeFromHost();
+ 
+diff --git a/dosbox/src/dosbox.cpp b/dosbox/src/dosbox.cpp
+index 1e48915..934d9b1 100644
+--- a/dosbox/src/dosbox.cpp
++++ b/dosbox/src/dosbox.cpp
+@@ -584,7 +584,12 @@ void DOSBOX_Init(void) {
+ 	Phex->Set_values(ios);
+ 	Phex->Set_help("The IO address of the soundblaster.");
+ 
++#ifdef __DJGPP__
++	// vmdos's Sound Blaster is at IRQ 5: the same settings inside DOSBox and out
++	Pint = secprop->Add_int("irq",Property::Changeable::WhenIdle,5);
++#else
+ 	Pint = secprop->Add_int("irq",Property::Changeable::WhenIdle,7);
++#endif
+ 	Pint->Set_values(irqssb);
+ 	Pint->Set_help("The IRQ number of the soundblaster.");
+ 
+@@ -772,9 +777,15 @@ void DOSBOX_Init(void) {
+ 	secprop->AddInitFunction(&CDROM_Image_Init);
+ #if C_IPX
+ 	secprop=control->AddSection_prop("ipx",&IPX_Init,true);
++#ifdef __DJGPP__
++	// on DOS it goes out through the PC's IPX driver (VMIPX), when there is one
++	Pbool = secprop->Add_bool("ipx",Property::Changeable::WhenIdle, true);
++	Pbool->Set_help("Enable IPX emulation, on the PC's own IPX driver (load VMIPX before DOSBOX).");
++#else
+ 	Pbool = secprop->Add_bool("ipx",Property::Changeable::WhenIdle, false);
+ 	Pbool->Set_help("Enable ipx over UDP/IP emulation.");
+ #endif
++#endif
+ //	secprop->AddInitFunction(&CREDITS_Init);
+ 
+ 	//TODO ?
+diff --git a/dosbox/src/gui/sdlmain.cpp b/dosbox/src/gui/sdlmain.cpp
+index 37f758d..2b56c6a 100644
+--- a/dosbox/src/gui/sdlmain.cpp
++++ b/dosbox/src/gui/sdlmain.cpp
+@@ -41,6 +41,9 @@
+ #include "pic.h"
+ #include "timer.h"
+ #include "setup.h"
++#ifdef __DJGPP__
++#include <sys/stat.h>
++#endif
+ #include "support.h"
+ #include "debug.h"
+ #include "mapper.h"
+@@ -1865,6 +1868,25 @@ static void show_warning(char const * const message) {
+ 	SDL_Delay(12000);
+ }
+ 
++#ifdef __DJGPP__
++/* A new DOSBOX.CNF starts with an [autoexec] that makes DOSBox look like
++   the DOS it runs on: drive C: is the PC's C:, and it starts there. */
++static const char* const default_autoexec[] = { "@echo off", "mount c c:\\", "c:" };
++static bool PrintConfigWithAutoexec(const char* path) {
++	Section_line* ae = static_cast<Section_line*>(control->GetSection("autoexec"));
++	std::string keep = ae ? ae->data : "";
++	if(ae) for(Bitu i = 0; i < sizeof(default_autoexec) / sizeof(default_autoexec[0]); i++)
++		ae->HandleInputline(default_autoexec[i]);
++	bool ok = control->PrintConfig(path);
++	// written: it's read back in, so don't keep them twice; else run them anyway
++	if(ok && ae) ae->data = keep;
++	return ok;
++}
++#define PrintConfig_new(path) PrintConfigWithAutoexec(path)
++#else
++#define PrintConfig_new(path) control->PrintConfig(path)
++#endif
++
+ static void launcheditor() {
+ 	std::string path,file;
+ 	Cross::CreatePlatformConfigDir(path);
+@@ -2005,6 +2027,12 @@ static void erasemapperfile() {
+ 
+ //extern void UI_Init(void);
+ int main(int argc, char* argv[]) {
++#ifdef __DJGPP__
++	/* stat() without what DOSBox never looks at: DJGPP counts every entry of a
++	   directory for its size (and more), so each file a game opened had its
++	   whole directory read again */
++	_djstat_flags |= _STAT_INODE | _STAT_EXEC_EXT | _STAT_EXEC_MAGIC | _STAT_DIRSIZE | _STAT_ROOT_TIME | _STAT_WRITEBIT;
++#endif
+ 	try {
+ 		CommandLine com_line(argc,argv);
+ 		Config myconf(&com_line);
+@@ -2148,7 +2176,7 @@ int main(int argc, char* argv[]) {
+ 			Cross::CreatePlatformConfigDir(config_path);
+ 			Cross::GetPlatformConfigName(config_file);
+ 			config_path += config_file;
+-			if(control->PrintConfig(config_path.c_str())) {
++			if(PrintConfig_new(config_path.c_str())) {
+ 				LOG_MSG("CONFIG: Generating default configuration.\nWriting it to %s",config_path.c_str());
+ 				//Load them as well. Makes relative paths much easier
+ 				control->ParseConfigFile(config_path.c_str());
+@@ -2181,7 +2209,7 @@ int main(int argc, char* argv[]) {
+ 		Cross::CreatePlatformConfigDir(config_path);
+ 		Cross::GetPlatformConfigName(config_file);
+ 		config_path += config_file;
+-		if(control->PrintConfig(config_path.c_str())) {
++		if(PrintConfig_new(config_path.c_str())) {
+ 			LOG_MSG("CONFIG: Generating default configuration.\nWriting it to %s",config_path.c_str());
+ 			//Load them as well. Makes relative paths much easier
+ 			control->ParseConfigFile(config_path.c_str());
+diff --git a/dosbox/src/hardware/ipx.cpp b/dosbox/src/hardware/ipx.cpp
+index 8b410da..86bd395 100644
+--- a/dosbox/src/hardware/ipx.cpp
++++ b/dosbox/src/hardware/ipx.cpp
+@@ -40,6 +40,11 @@
+ #include "SDL_net.h"
+ #include "programs.h"
+ #include "pic.h"
++#ifdef __DJGPP__
++#include "ipxhost.h"
++#else
++static inline bool IPXHOST_Active(void) { return false; }
++#endif
+ 
+ #define SOCKTABLESIZE	150 // DOS IPX driver was limited to 150 open sockets
+ 
+@@ -294,6 +299,16 @@ static void OpenSocket(void) {
+ 		} 
+ 	}
+ 
++#ifdef __DJGPP__
++	if(IPXHOST_Active()) {
++		Bit8u err = IPXHOST_Open(sockNum);
++		if(err) {
++			LOG_MSG("IPX: the IPX driver couldn't open socket %4x (%2x)", sockNum, err);
++			reg_al = 0xfe; // Socket table full
++			return;
++		}
++	}
++#endif
+ 	opensockets[socketCount] = sockNum;
+ 	socketCount++;
+ 
+@@ -308,6 +323,9 @@ static void CloseSocket(void) {
+ 
+ 	sockNum = swapByte(reg_dx);
+ 	if(!sockInUse(sockNum)) return;
++#ifdef __DJGPP__
++	IPXHOST_Close(sockNum);
++#endif
+ 
+ 	for(i=0;i<socketCount-1;i++) {
+ 		if (opensockets[i] == sockNum) {
+@@ -457,6 +475,9 @@ static void handleIpxRequest(void) {
+ 			break;
+ 		case 0x0009:		// Get internetwork address
+ 		{
++#ifdef __DJGPP__
++			if(IPXHOST_Active()) IPXHOST_GetAddress((Bit8u *)&localIpxAddr);
++#endif
+ 			LOG_IPX("IPX: Get internetwork address %2x:%2x:%2x:%2x:%2x:%2x",
+ 				localIpxAddr.netnode[5], localIpxAddr.netnode[4],
+ 				localIpxAddr.netnode[3], localIpxAddr.netnode[2],
+@@ -610,6 +631,40 @@ static void IPX_ClientLoop(void) {
+ }
+ 
+ 
++#ifdef __DJGPP__
++static void IPX_HostLoop(void) {
++	static Bitu ticks;
++	IPXHOST_Poll(receivePacket);
++	// the driver's node can change (vmdos's IPXNET registers this PC): follow it
++	if(++ticks % 1000 == 0) IPXHOST_GetAddress((Bit8u *)&localIpxAddr);
++}
++
++static bool IPX_HostStart(void) {
++	if(!IPXHOST_Init()) return false;
++	IPXHOST_GetAddress((Bit8u *)&localIpxAddr);
++	incomingPacket.connected = true;
++	TIMER_AddTickHandler(&IPX_HostLoop);
++	LOG_MSG("IPX: on the PC's IPX driver, node %02x:%02x:%02x:%02x:%02x:%02x", CONVIPX(localIpxAddr.netnode));
++	return true;
++}
++
++static void IPX_HostStop(void) {
++	if(!IPXHOST_Active()) return;
++	TIMER_DelTickHandler(&IPX_HostLoop);
++	IPXHOST_Shutdown();
++	incomingPacket.connected = false;
++}
++
++static const char ipx_host_help[] =
++	"On DOS, DOSBox's IPX goes out through the PC's own IPX driver.\n"
++	"Load it before DOSBOX, and under vmdos join a DOSBox IPXNET server with\n"
++	"VMIPXBOX (it runs on mTCP's settings from STARTNET):\n\n"
++	"  STARTNET\n"
++	"  VMIPX\n"
++	"  VMIPXBOX CONNECT host [port]    (or VMIPXBOX SERVER [port])\n"
++	"  DOSBOX\n\n";
++#endif
++
+ void DisconnectFromServer(bool unexpected) {
+ 	if(unexpected) LOG_MSG("IPX: Server disconnected unexpectedly");
+ 	if(incomingPacket.connected) {
+@@ -700,6 +755,17 @@ static void sendPacket(ECBClass* sendecb) {
+ 		if(immedAddr[m]!=0xff) islocalbroadcast=false;
+ 	}
+ 	LOG_IPX("SEND crc:%2x",packetCRC(&outbuffer[0], packetsize));
++#ifdef __DJGPP__
++	if(!isloopback && IPXHOST_Active()) {
++		if(!IPXHOST_Send(&outbuffer[0], packetsize, immedAddr)) {
++			LOG_MSG("IPX: the IPX driver couldn't send a packet");
++			sendecb->setCompletionFlag(COMP_HARDWAREERROR);
++			sendecb->NotifyESR();
++			return;
++		}
++		sendecb->setCompletionFlag(COMP_SUCCESS);
++	} else
++#endif
+ 	if(!isloopback) {
+ 		outPacket.channel = UDPChannel;
+ 		outPacket.data = (Uint8 *)&outbuffer[0];
+@@ -918,6 +984,31 @@ public:
+ 		}
+ 		
+ 		if(cmd->FindCommand(1, temp_line)) {
++#ifdef __DJGPP__
++			if(strcasecmp("status", temp_line.c_str()) == 0) {
++				WriteOut("IPX Tunneling Status:\n\n");
++				if(IPXHOST_Active()) {
++					IPXHOST_GetAddress((Bit8u *)&localIpxAddr);
++					WriteOut("On the PC's IPX driver: network %02x%02x%02x%02x, node %02x:%02x:%02x:%02x:%02x:%02x\n",
++						localIpxAddr.netnum[0], localIpxAddr.netnum[1], localIpxAddr.netnum[2], localIpxAddr.netnum[3],
++						CONVIPX(localIpxAddr.netnode));
++					WriteOut("Sockets open: %d\n\n", IPXHOST_OpenCount());
++					WriteOut("Under vmdos, VMIPXBOX (outside DOSBox) shows the IPXNET link.\n");
++				} else {
++					WriteOut("No IPX driver was found when DOSBox started.\n\n");
++					WriteOut(ipx_host_help);
++				}
++				return;
++			}
++			if(strcasecmp("help", temp_line.c_str()) != 0) {
++				if(IPXHOST_Active())
++					WriteOut("Not needed here: DOSBox is on the PC's IPX driver.\n\n");
++				else
++					WriteOut("No IPX driver was found when DOSBox started (DOS has no UDP for IPXNET).\n\n");
++				WriteOut(ipx_host_help);
++				return;
++			}
++#endif
+ 			if(strcasecmp("help", temp_line.c_str()) == 0) {
+ 				if(!cmd->FindCommand(2, temp_line)) {
+ 					WriteOut("The following are valid IPXNET commands:\n\n");
+@@ -1108,6 +1199,10 @@ public:
+ 		isIpxConnected = false;
+ 		IPX_NetworkInit();
+ 
++#ifdef __DJGPP__
++		if(!IPX_HostStart())
++			LOG_MSG("IPX: no IPX driver found (load VMIPX before DOSBOX); games will see IPX without a network");
++#endif
+ 		DOS_AddMultiplexHandler(IPX_Multiplex);
+ 
+ 		callback_ipx.Install(&IPX_Handler,CB_RETF,"IPX Handler");
+@@ -1169,6 +1264,9 @@ public:
+ 			isIpxServer = false;
+ 			IPX_StopServer();
+ 		}
++#ifdef __DJGPP__
++		IPX_HostStop();
++#endif
+ 		DisconnectFromServer(false);
+ 
+ 		DOS_DelMultiplexHandler(IPX_Multiplex);
+diff --git a/dosbox/src/hardware/ipxhost.cpp b/dosbox/src/hardware/ipxhost.cpp
+new file mode 100644
+index 0000000..c6060ef
+--- /dev/null
++++ b/dosbox/src/hardware/ipxhost.cpp
+@@ -0,0 +1,314 @@
++/* DOSBox's IPX on the PC's own IPX driver (MS-DOS build; see ipxhost.h).
++ *
++ * The driver is found as DOS programs find it (INT 2Fh AX=7A00h) and
++ * called at its far entry point in real mode, with a stack of our own.
++ * For each socket a game in DOSBox opens, the same socket is opened on the
++ * driver, with LISTENS listen ECBs (no ESR) in DOS memory; IPXHOST_Poll,
++ * from DOSBox's timer, picks up the ones that completed, in the order they
++ * were posted, and posts them again. Sends go from a few ECBs of their own.
++ * The driver fills in the source address itself (its node: under vmdos the
++ * card's MAC, or the IPXNET registration's in CONNECT mode), and that is
++ * the address DOSBox gives its games, so their answers come back.
++ *
++ * Every socket is closed on the driver before DOSBox exits (atexit too):
++ * a listen ECB left behind would have the driver write into memory DOS has
++ * given to someone else.
++ */
++#include "dosbox.h"
++
++#if C_IPX && defined(__DJGPP__)
++
++#include <string.h>
++#include <stdlib.h>
++#include <dpmi.h>
++#include <go32.h>
++#include <sys/farptr.h>
++#include <sys/movedata.h>
++#include "ipxhost.h"
++
++namespace {
++
++const int LISTENS = 8;            // listen ECBs per socket
++const int SENDS = 4;              // send ECBs
++const int MAXSOCK = 24;           // sockets on the driver at once
++const unsigned SLOT = 48 + 1504;  // an ECB (42 bytes, rounded) and its buffer
++const unsigned PKTMAX = 1500;     // the largest IPX packet on Ethernet
++const unsigned STACK = 2048;      // the real-mode stack the driver runs on
++
++// the ECB
++const unsigned E_LINK = 0, E_ESR = 4, E_INUSE = 8, E_CC = 9, E_SOCK = 10, E_IMM = 28,
++               E_FRAGN = 34, E_FRAG = 36;
++
++struct Block { Bit16u seg; int sel; };
++
++struct Sock {
++	bool used;
++	Bit16u num;                   // host order
++	Block mem;                    // LISTENS slots
++	Bit32u seq[LISTENS];          // when each was posted (for the order)
++	bool posted[LISTENS];
++};
++
++bool active;
++Bit16u entry_seg, entry_off;
++Block common;                     // stack, a scratch area, the send slots
++Sock socks[MAXSOCK];
++Bit32u post_seq;
++int send_next;
++
++inline Bit32u lin(Bit16u seg, unsigned off) { return ((Bit32u)seg << 4) + off; }
++
++bool dos_alloc(unsigned bytes, Block* b)
++{
++	int sel;
++	int seg = __dpmi_allocate_dos_memory((int)((bytes + 15) >> 4), &sel);
++	if (seg == -1) return false;
++	b->seg = (Bit16u)seg; b->sel = sel;
++	// zeroed, so no ECB looks busy
++	for (unsigned i = 0; i < bytes; i++) _farpokeb(_dos_ds, lin(b->seg, i), 0);
++	return true;
++}
++
++void dos_free(Block* b)
++{
++	if (b->seg) __dpmi_free_dos_memory(b->sel);
++	b->seg = 0; b->sel = 0;
++}
++
++// BX and the rest set by the caller; ES:SI -> seg:off
++void ipx_call(__dpmi_regs* r)
++{
++	r->x.cs = entry_seg; r->x.ip = entry_off;
++	r->x.ss = common.seg; r->x.sp = STACK - 2;
++	r->x.flags = 0;
++	__dpmi_simulate_real_mode_procedure_retf(r);
++}
++
++void ecb_setup(Bit16u seg, unsigned off, Bit16u sock_be, unsigned buf_off, unsigned len)
++{
++	Bit32u e = lin(seg, off);
++	for (unsigned i = 0; i < 42; i++) _farpokeb(_dos_ds, e + i, 0);
++	_farpokew(_dos_ds, e + E_SOCK, sock_be);
++	_farpokew(_dos_ds, e + E_FRAGN, 1);
++	_farpokew(_dos_ds, e + E_FRAG, (Bit16u)buf_off);
++	_farpokew(_dos_ds, e + E_FRAG + 2, seg);
++	_farpokew(_dos_ds, e + E_FRAG + 4, (Bit16u)len);
++}
++
++inline Bit16u be16(Bit16u v) { return (Bit16u)((v >> 8) | (v << 8)); }
++
++void post_listen(Sock& s, int i)
++{
++	unsigned off = i * SLOT;
++	ecb_setup(s.mem.seg, off, be16(s.num), off + 48, PKTMAX);
++	__dpmi_regs r;
++	memset(&r, 0, sizeof r);
++	r.x.bx = 4;
++	r.x.es = s.mem.seg; r.x.si = (Bit16u)off;
++	ipx_call(&r);
++	s.posted[i] = r.h.al == 0;
++	s.seq[i] = post_seq++;
++}
++
++void relinquish()
++{
++	__dpmi_regs r;
++	memset(&r, 0, sizeof r);
++	r.x.bx = 0x0a;
++	ipx_call(&r);
++}
++
++Sock* find(Bit16u num)
++{
++	for (int i = 0; i < MAXSOCK; i++) if (socks[i].used && socks[i].num == num) return &socks[i];
++	return 0;
++}
++
++void close_sock(Sock& s)
++{
++	__dpmi_regs r;
++	// cancel each listen (a driver that doesn't on close), then close
++	for (int i = 0; i < LISTENS; i++) {
++		if (!s.posted[i]) continue;
++		if (_farpeekb(_dos_ds, lin(s.mem.seg, i * SLOT + E_INUSE)) == 0) continue;
++		memset(&r, 0, sizeof r);
++		r.x.bx = 6;
++		r.x.es = s.mem.seg; r.x.si = (Bit16u)(i * SLOT);
++		ipx_call(&r);
++	}
++	memset(&r, 0, sizeof r);
++	r.x.bx = 1;
++	r.x.dx = be16(s.num);
++	ipx_call(&r);
++	// anything still in use stays with the driver: keep that memory
++	bool busy = false;
++	for (int i = 0; i < LISTENS; i++)
++		if (s.posted[i] && _farpeekb(_dos_ds, lin(s.mem.seg, i * SLOT + E_INUSE)) != 0) busy = true;
++	if (!busy) dos_free(&s.mem);
++	s.used = false;
++}
++
++void at_exit() { IPXHOST_Shutdown(); }
++
++} // namespace
++
++bool IPXHOST_Init(void)
++{
++	if (active) return true;
++	__dpmi_regs r;
++	memset(&r, 0, sizeof r);
++	r.x.ax = 0x7a00;
++	__dpmi_int(0x2f, &r);
++	if (r.h.al != 0xff) return false;
++	entry_seg = r.x.es; entry_off = r.x.di;
++	if (!entry_seg && !entry_off) return false;
++	if (!dos_alloc(STACK + 16 + SENDS * SLOT, &common)) return false;
++	memset(socks, 0, sizeof socks);
++	send_next = 0;
++	active = true;
++	static bool registered;
++	if (!registered) { atexit(at_exit); registered = true; }
++	return true;
++}
++
++void IPXHOST_Shutdown(void)
++{
++	if (!active) return;
++	for (int i = 0; i < MAXSOCK; i++) if (socks[i].used) close_sock(socks[i]);
++	// sends still under way keep their memory
++	bool busy = false;
++	for (int i = 0; i < SENDS; i++)
++		if (_farpeekb(_dos_ds, lin(common.seg, STACK + 16 + i * SLOT + E_INUSE)) != 0) busy = true;
++	if (!busy) dos_free(&common);
++	active = false;
++}
++
++bool IPXHOST_Active(void) { return active; }
++
++int IPXHOST_OpenCount(void)
++{
++	int n = 0;
++	for (int i = 0; i < MAXSOCK; i++) if (socks[i].used) n++;
++	return n;
++}
++
++bool IPXHOST_GetAddress(Bit8u addr[10])
++{
++	if (!active) return false;
++	__dpmi_regs r;
++	memset(&r, 0, sizeof r);
++	r.x.bx = 9;
++	r.x.es = common.seg; r.x.si = (Bit16u)STACK;
++	ipx_call(&r);
++	dosmemget(lin(common.seg, STACK), 10, addr);
++	return true;
++}
++
++Bit8u IPXHOST_Open(Bit16u sock)
++{
++	if (!active) return 0xff;
++	if (find(sock)) return 0;
++	Sock* s = 0;
++	for (int i = 0; i < MAXSOCK; i++) if (!socks[i].used) { s = &socks[i]; break; }
++	if (!s) return 0xfe;
++	__dpmi_regs r;
++	memset(&r, 0, sizeof r);
++	r.x.bx = 0;
++	r.h.al = 0;                   // short-lived
++	r.x.dx = be16(sock);
++	ipx_call(&r);
++	// FFh: open already (left over from an earlier run, say): use it
++	if (r.h.al != 0 && r.h.al != 0xff) return r.h.al;
++	memset(s, 0, sizeof *s);
++	if (!dos_alloc(LISTENS * SLOT, &s->mem)) {
++		memset(&r, 0, sizeof r);
++		r.x.bx = 1; r.x.dx = be16(sock);
++		ipx_call(&r);
++		return 0xfe;
++	}
++	s->used = true;
++	s->num = sock;
++	for (int i = 0; i < LISTENS; i++) post_listen(*s, i);
++	return 0;
++}
++
++void IPXHOST_Close(Bit16u sock)
++{
++	if (!active) return;
++	Sock* s = find(sock);
++	if (s) close_sock(*s);
++}
++
++bool IPXHOST_Send(const Bit8u* pkt, Bit16u len, const Bit8u imm[6])
++{
++	if (!active || len < 30 || len > PKTMAX) return false;
++	// a free send ECB (VMIPX sends at once; another driver may take a while)
++	int slot = -1;
++	for (int tries = 0; tries < 2000 && slot < 0; tries++) {
++		for (int k = 0; k < SENDS; k++) {
++			int i = (send_next + k) % SENDS;
++			if (_farpeekb(_dos_ds, lin(common.seg, STACK + 16 + i * SLOT + E_INUSE)) == 0) { slot = i; break; }
++		}
++		if (slot < 0) relinquish();
++	}
++	if (slot < 0) return false;
++	send_next = (slot + 1) % SENDS;
++	unsigned off = STACK + 16 + slot * SLOT;
++	Bit16u sock_be = (Bit16u)(pkt[28] | (pkt[29] << 8));   // the source socket, as it is in the header
++	ecb_setup(common.seg, off, sock_be, off + 48, len);
++	dosmemput(imm, 6, lin(common.seg, off + E_IMM));
++	dosmemput(pkt, len, lin(common.seg, off + 48));
++	__dpmi_regs r;
++	memset(&r, 0, sizeof r);
++	r.x.bx = 3;
++	r.x.es = common.seg; r.x.si = (Bit16u)off;
++	ipx_call(&r);
++	// done already (VMIPX): its completion code; else take it as sent
++	if (_farpeekb(_dos_ds, lin(common.seg, off + E_INUSE)) == 0)
++		return _farpeekb(_dos_ds, lin(common.seg, off + E_CC)) == 0;
++	return true;
++}
++
++void IPXHOST_Poll(void (*deliver)(Bit8u* pkt, Bit16s len))
++{
++	if (!active) return;
++	static Bit8u buf[PKTMAX];
++	for (int n = 0; n < MAXSOCK; n++) {
++		Sock& s = socks[n];
++		if (!s.used) continue;
++		// the completed ones, oldest first
++		for (;;) {
++			int best = -1;
++			for (int i = 0; i < LISTENS; i++) {
++				if (!s.posted[i]) continue;
++				if (_farpeekb(_dos_ds, lin(s.mem.seg, i * SLOT + E_INUSE)) != 0) continue;
++				if (best < 0 || (Bit32s)(s.seq[i] - s.seq[best]) < 0) best = i;
++			}
++			if (best < 0) break;
++			unsigned off = best * SLOT;
++			Bit8u cc = _farpeekb(_dos_ds, lin(s.mem.seg, off + E_CC));
++			if (cc == 0) {
++				Bit32u b = lin(s.mem.seg, off + 48);
++				unsigned len = ((unsigned)_farpeekb(_dos_ds, b + 2) << 8) | _farpeekb(_dos_ds, b + 3);
++				if (len > PKTMAX) len = PKTMAX;
++				if (len >= 30) {
++					dosmemget(b, len, buf);
++					post_listen(s, best);
++					deliver(buf, (Bit16s)len);   // queued for the game's ECBs; no game code runs here
++					continue;
++				}
++			}
++			post_listen(s, best);
++		}
++	}
++	// a listen the driver refused (it was full): try again now and then
++	static unsigned polls;
++	if (++polls % 512) return;
++	for (int n = 0; n < MAXSOCK; n++) {
++		Sock& s = socks[n];
++		if (!s.used) continue;
++		for (int i = 0; i < LISTENS; i++) if (!s.posted[i]) post_listen(s, i);
++	}
++}
++
++#endif
+diff --git a/dosbox/src/hardware/serialport/libserial.cpp b/dosbox/src/hardware/serialport/libserial.cpp
+index 35eaddc..5b4fca0 100644
+--- a/dosbox/src/hardware/serialport/libserial.cpp
++++ b/dosbox/src/hardware/serialport/libserial.cpp
+@@ -706,3 +706,151 @@ bool SERIAL_setCommParameters(COMPORT port,
+ 	return true;
+ }
+ #endif
++
++#ifdef __DJGPP__
++/* MS-DOS: the PC's UART itself (8250/16450/16550), by its I/O ports, polled:
++   DOSBox's directserial asks every millisecond. COM1-COM4 are where the BIOS
++   data area says (under vmdos, the UARTs it gives DOS: serial=dos for COM1,
++   PCI serial cards too); realport: also takes a base address (realport:2F8).
++   The UART's interrupts stay off while DOSBox has it, and what was there is
++   put back on close. */
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <pc.h>
++#include <time.h>
++#include <go32.h>
++#include <sys/farptr.h>
++
++struct _COMPORT {
++	unsigned base;
++	unsigned char ier, mcr, lcr, dll, dlm;
++};
++
++static char serial_err[100];
++
++static bool uart_there(unsigned b) {
++	if (inportb(b + 5) == 0xff) return false;
++	unsigned char old = inportb(b + 7);
++	outportb(b + 7, 0x5a); bool ok = inportb(b + 7) == 0x5a;
++	outportb(b + 7, 0xa5); ok = ok && inportb(b + 7) == 0xa5;
++	outportb(b + 7, old);
++	return ok;
++}
++
++bool SERIAL_open(const char* portname, COMPORT* port) {
++	unsigned base = 0;
++	if (!strncasecmp(portname, "COM", 3) && portname[3] >= '1' && portname[3] <= '4' && !portname[4]) {
++		int n = portname[3] - '1';
++		base = _farpeekw(_dos_ds, 0x400 + 2 * n);
++		if (!base) {
++			snprintf(serial_err, sizeof serial_err, "%s: the BIOS lists no such port%s",
++				portname, n == 0 ? " (under vmdos, COM1 is DOS's with serial=dos)" : "");
++			return false;
++		}
++	} else {
++		char* end;
++		base = (unsigned)strtoul(portname, &end, 16);
++		if (*end || base < 0x100 || base > 0xfff8) {
++			snprintf(serial_err, sizeof serial_err, "%s: give COM1-COM4 or a base address (2F8)", portname);
++			return false;
++		}
++	}
++	if (!uart_there(base)) {
++		snprintf(serial_err, sizeof serial_err, "%s: no UART at %Xh", portname, base);
++		return false;
++	}
++	COMPORT cp = (COMPORT)malloc(sizeof(*cp));
++	if (!cp) { snprintf(serial_err, sizeof serial_err, "out of memory"); return false; }
++	cp->base = base;
++	cp->ier = inportb(base + 1);
++	cp->mcr = inportb(base + 4);
++	cp->lcr = inportb(base + 3);
++	outportb(base + 3, cp->lcr | 0x80);
++	cp->dll = inportb(base); cp->dlm = inportb(base + 1);
++	outportb(base + 3, cp->lcr & 0x7f);
++	outportb(base + 1, 0);                      // no interrupts: polled
++	outportb(base + 2, 0x07);                   // FIFOs on and cleared (a 16550's 16 bytes)
++	outportb(base + 2, 0xc1);                   // receive trigger 14
++	outportb(base + 4, (cp->mcr & 0x03) | 0x08);   // DTR/RTS as they were, OUT2
++	(void)inportb(base + 5); (void)inportb(base + 6); (void)inportb(base);
++	*port = cp;
++	return true;
++}
++
++void SERIAL_close(COMPORT port) {
++	unsigned b = port->base;
++	outportb(b + 3, 0x80);
++	outportb(b, port->dll); outportb(b + 1, port->dlm);
++	outportb(b + 3, port->lcr & 0x7f);
++	outportb(b + 4, port->mcr);
++	outportb(b + 1, port->ier);
++	free(port);
++}
++
++void SERIAL_getErrorString(char* buffer, int length) {
++	snprintf(buffer, length, "%s", serial_err[0] ? serial_err : "unknown error");
++}
++
++void SERIAL_setDTR(COMPORT port, bool value) {
++	unsigned char m = inportb(port->base + 4);
++	outportb(port->base + 4, value ? (m | 0x01) : (m & ~0x01));
++}
++
++void SERIAL_setRTS(COMPORT port, bool value) {
++	unsigned char m = inportb(port->base + 4);
++	outportb(port->base + 4, value ? (m | 0x02) : (m & ~0x02));
++}
++
++void SERIAL_setBREAK(COMPORT port, bool value) {
++	unsigned char l = inportb(port->base + 3);
++	outportb(port->base + 3, value ? (l | 0x40) : (l & ~0x40));
++}
++
++// CTS, DSR, RI, CD: the modem status register's own bits
++int SERIAL_getmodemstatus(COMPORT port) {
++	return inportb(port->base + 6) & (SERIAL_CTS | SERIAL_DSR | SERIAL_RI | SERIAL_CD);
++}
++
++bool SERIAL_sendchar(COMPORT port, char data) {
++	// room in the transmitter: at 300 baud a byte takes 33 ms, so wait up to 50
++	uclock_t t0 = uclock();
++	while (!(inportb(port->base + 5) & 0x20))
++		if (uclock() - t0 > UCLOCKS_PER_SEC / 20) return false;
++	outportb(port->base, (unsigned char)data);
++	return true;
++}
++
++// 0: nothing; else 0x10000 | errors << 8 | the byte (the errors are the
++// line status register's own bits: overrun, parity, framing, break)
++int SERIAL_getextchar(COMPORT port) {
++	unsigned char lsr = inportb(port->base + 5);
++	if (!(lsr & 0x01)) return 0;
++	unsigned char c = inportb(port->base);
++	int err = lsr & (SERIAL_BREAK_ERR | SERIAL_FRAMING_ERR | SERIAL_PARITY_ERR | SERIAL_OVERRUN_ERR);
++	return 0x10000 | (err << 8) | c;
++}
++
++bool SERIAL_setCommParameters(COMPORT port,
++			int baudrate, char parity, int stopbits, int length) {
++	if (baudrate <= 0 || baudrate > 115200 || length < 5 || length > 8) return false;
++	unsigned div = 115200 / baudrate;
++	if (!div) div = 1;
++	unsigned char lcr = (unsigned char)(length - 5);
++	if (stopbits == SERIAL_2STOP || stopbits == SERIAL_15STOP) lcr |= 0x04;
++	switch (parity) {
++	case 'n': break;
++	case 'o': lcr |= 0x08; break;
++	case 'e': lcr |= 0x18; break;
++	case 'm': lcr |= 0x28; break;
++	case 's': lcr |= 0x38; break;
++	default: return false;
++	}
++	unsigned b = port->base;
++	unsigned char brk = inportb(b + 3) & 0x40;
++	outportb(b + 3, 0x80);
++	outportb(b, div & 0xff); outportb(b + 1, div >> 8);
++	outportb(b + 3, lcr | brk);
++	return true;
++}
++#endif
+diff --git a/dosbox/src/hardware/serialport/sdlnet_dos.cpp b/dosbox/src/hardware/serialport/sdlnet_dos.cpp
+new file mode 100644
+index 0000000..aa80d91
+--- /dev/null
++++ b/dosbox/src/hardware/serialport/sdlnet_dos.cpp
+@@ -0,0 +1,447 @@
++/* SDL_net's TCP calls (compat/SDL_net.h) on vmdos's own TCP, for DOSBox's
++ * serial modem and nullmodem (misc_util.cpp) on MS-DOS.
++ *
++ * vmdos runs TCP connections itself underneath DOS (src/tcp9p.cpp), on the
++ * PC's network card beside DOS's packet driver, through INT 2Fh AX=564Eh:
++ *   BL=0      is vmdos there, with a card
++ *   BL=13-17  connect, close, send, receive, status
++ *   BL=18     one UDP question (DNS)
++ *   BL=19-21  listen on a port, accept, stop
++ * The addresses, gateway and name servers are vmdos's TCP/IP settings,
++ * mTCP's config file (MTCPCFG, C:\VMDOS\NET\VMTCP.CFG), as STARTNET's DHCP
++ * left them; the same that SSH and WGET use. IPv4 only, as SDL_net.
++ */
++#include "dosbox.h"
++
++#if C_MODEM && defined(__DJGPP__)
++
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <ctype.h>
++#include <stddef.h>
++#include <time.h>
++#include <dpmi.h>
++#include <go32.h>
++#include <sys/farptr.h>
++#include <sys/movedata.h>
++#include "SDL_net.h"
++
++struct _TCPsocket_dos {
++	int ready;                 // SDLNet_SocketReady (first, as SDL_net's)
++	bool listener;
++	int h;                     // the kernel's connection
++	Uint16 port;               // listener: its port (host order)
++	IPaddress peer;
++};
++typedef struct _TCPsocket_dos Sock;
++
++struct _SDLNet_SocketSet { int max, n; Sock** s; };
++
++namespace {
++
++char err[160];
++void seterr(const char* fmt, const char* arg = "")
++{
++	snprintf(err, sizeof err, fmt, arg);
++}
++
++bool cfg_read, cfg_ok;
++unsigned char my4[4], mask4[4], gw4[4], ns4[4][4];
++bool have4, have_gw4;
++int nns4;
++
++struct __attribute__((packed)) KCfg {         // vmdos's Tcp9pCfg
++	unsigned char family;
++	unsigned short port;
++	unsigned char server[16];
++	unsigned char hop_mac[6];
++	unsigned char my4[4];
++	unsigned char my6[16], my6ll[16];
++	unsigned short local_port;
++	unsigned char hop4[4];
++	unsigned char hop6[16];
++};
++
++void kernel(__dpmi_regs* r, int fn)
++{
++	r->x.ax = 0x564e;
++	r->h.bl = fn;
++	__dpmi_int(0x2f, r);
++}
++
++void close_all()
++{
++	__dpmi_regs r;
++	memset(&r, 0, sizeof r);
++	r.x.dx = 0xffff;
++	kernel(&r, 14);                          // connections, and the ports listened on
++	memset(&r, 0, sizeof r);
++	r.x.cx = 0xffff;
++	kernel(&r, 21);
++}
++
++bool pton4(const char* s, unsigned char* a)
++{
++	for (int i = 0; i < 4; i++) {
++		if (!isdigit((unsigned char)*s)) return false;
++		unsigned v = 0;
++		while (isdigit((unsigned char)*s)) { v = v * 10 + (*s++ - '0'); if (v > 255) return false; }
++		a[i] = (unsigned char)v;
++		if (i < 3 && *s++ != '.') return false;
++	}
++	return *s == 0;
++}
++
++void word(char* dst, size_t len, const char* src)
++{
++	size_t i = 0;
++	while (*src == ' ' || *src == '\t') src++;
++	while (src[i] && !isspace((unsigned char)src[i]) && i + 1 < len) { dst[i] = src[i]; i++; }
++	dst[i] = 0;
++}
++
++bool config()
++{
++	if (cfg_read) return cfg_ok;
++	cfg_read = true;
++	__dpmi_regs r;
++	memset(&r, 0, sizeof r);
++	r.x.es = __tb >> 4; r.x.di = __tb & 15;
++	kernel(&r, 0);
++	if (r.x.bx != 0x564d) { seterr("this needs vmdos (its own TCP)"); return false; }
++	if (r.x.ax != 1) { seterr("no network card that vmdos drives"); return false; }
++	const char* path = getenv("MTCPCFG");
++	if (!path) path = "C:\\VMDOS\\NET\\VMTCP.CFG";
++	FILE* f = fopen(path, "r");
++	if (!f) { seterr("can't read the TCP/IP settings (%s): run STARTNET first", path); return false; }
++	char line[256], key[32], val[128];
++	while (fgets(line, sizeof line, f)) {
++		word(key, sizeof key, line);
++		const char* v = line;
++		while (*v == ' ' || *v == '\t') v++;
++		word(val, sizeof val, v + strlen(key));
++		if (!strcasecmp(key, "IPADDR")) have4 = pton4(val, my4) && (my4[0] | my4[1] | my4[2] | my4[3]);
++		else if (!strcasecmp(key, "NETMASK")) pton4(val, mask4);
++		else if (!strcasecmp(key, "GATEWAY")) have_gw4 = pton4(val, gw4);
++		else if (!strcasecmp(key, "NAMESERVER") && nns4 < 4) nns4 += pton4(val, ns4[nns4]);
++	}
++	fclose(f);
++	if (!have4) { seterr("no IPv4 address in %s: run STARTNET (DHCP) or VMTCP IPADDR", path); return false; }
++	close_all();                             // what a program before us left
++	atexit(close_all);                       // ours, however DOSBox ends
++	cfg_ok = true;
++	return true;
++}
++
++bool route(const unsigned char* d, Uint16 port, KCfg* c)
++{
++	memset(c, 0, sizeof *c);
++	c->family = 4;
++	c->port = port;
++	memcpy(c->server, d, 4);
++	memcpy(c->my4, my4, 4);
++	bool local = true;
++	for (int i = 0; i < 4; i++) if ((d[i] ^ my4[i]) & mask4[i]) local = false;
++	if (local) memcpy(c->hop4, d, 4);
++	else if (have_gw4) memcpy(c->hop4, gw4, 4);
++	else { seterr("no gateway to reach that address"); return false; }
++	return true;
++}
++
++unsigned long now_ticks() { return _farpeekl(_dos_ds, 0x46c); }
++
++// AX state (0 connecting, 1 open, 2 closed by the other side, 3 reset/refused, 4 none), CX bytes waiting
++int k_status(int h, unsigned* waiting)
++{
++	__dpmi_regs r;
++	memset(&r, 0, sizeof r);
++	r.x.dx = h;
++	kernel(&r, 17);
++	if (waiting) *waiting = r.x.cx;
++	return r.x.ax == 0xffff ? 4 : r.x.ax;
++}
++
++// A name's IPv4 address from the name servers (A record)
++bool dns_a(const char* name, unsigned char* out)
++{
++	struct __attribute__((packed)) {
++		KCfg c;
++		unsigned short len, timeout_ms;
++		unsigned char data[1400];
++	} u;
++	unsigned char q[300], *p = q, ans[1400];
++	if (strlen(name) > 253) return false;
++	static unsigned short id;
++	id = (unsigned short)(id * 31 + now_ticks() + 1);
++	memset(q, 0, 12);
++	q[0] = id >> 8; q[1] = id & 0xff; q[2] = 1; q[5] = 1;
++	p = q + 12;
++	for (const char* l = name; *l; ) {
++		const char* dot = strchr(l, '.');
++		int ll = dot ? (int)(dot - l) : (int)strlen(l);
++		if (ll == 0 || ll > 63) return false;
++		*p++ = (unsigned char)ll; memcpy(p, l, ll); p += ll; l += ll;
++		if (*l == '.') l++;
++	}
++	*p++ = 0; *p++ = 0; *p++ = 1; *p++ = 0; *p++ = 1;
++	for (int srv = 0; srv < nns4; srv++) {
++		if (!route(ns4[srv], 53, &u.c)) continue;
++		u.len = (unsigned short)(p - q);
++		u.timeout_ms = 2500;
++		memcpy(u.data, q, p - q);
++		dosmemput(&u, sizeof u, __tb);
++		__dpmi_regs r;
++		memset(&r, 0, sizeof r);
++		r.x.es = __tb >> 4; r.x.di = __tb & 15;
++		kernel(&r, 18);
++		if (r.x.ax != 0 || r.x.cx < 12) continue;
++		int alen = r.x.cx;
++		dosmemget(__tb + offsetof(typeof(u), data), alen, ans);
++		if (ans[0] != q[0] || ans[1] != q[1]) continue;
++		if ((ans[3] & 0x0f) == 3) return false;   // no such name
++		if ((ans[3] & 0x0f) != 0) continue;
++		int qd = ans[4] << 8 | ans[5], an = ans[6] << 8 | ans[7], off = 12;
++		for (int i = 0; i < qd && off < alen; i++) {
++			while (off < alen && ans[off] && (ans[off] & 0xc0) != 0xc0) off += ans[off] + 1;
++			off += (off < alen && (ans[off] & 0xc0) == 0xc0) ? 2 : 1;
++			off += 4;
++		}
++		for (int i = 0; i < an && off + 10 <= alen; i++) {
++			while (off < alen && ans[off] && (ans[off] & 0xc0) != 0xc0) off += ans[off] + 1;
++			off += (off < alen && (ans[off] & 0xc0) == 0xc0) ? 2 : 1;
++			if (off + 10 > alen) break;
++			int type = ans[off] << 8 | ans[off + 1], rdlen = ans[off + 8] << 8 | ans[off + 9];
++			off += 10;
++			if (off + rdlen > alen) break;
++			if (type == 1 && rdlen == 4) { memcpy(out, ans + off, 4); return true; }
++			off += rdlen;                // CNAMEs: the A records follow
++		}
++		return false;
++	}
++	return false;
++}
++
++Sock* new_sock()
++{
++	Sock* s = (Sock*)calloc(1, sizeof(Sock));
++	if (!s) seterr("out of memory");
++	return s;
++}
++
++} // namespace
++
++int SDLNet_Init(void) { return 0; }
++void SDLNet_Quit(void) {}
++const char* SDLNet_GetError(void) { return err[0] ? err : "no error"; }
++
++int SDLNet_ResolveHost(IPaddress* address, const char* host, Uint16 port)
++{
++	address->port = (Uint16)((port >> 8) | (port << 8));
++	if (!host) { address->host = INADDR_ANY; return 0; }
++	unsigned char a[4];
++	if (!pton4(host, a)) {
++		if (!config()) { address->host = INADDR_NONE; return -1; }
++		if (!dns_a(host, a)) {
++			seterr("can't find %s (DNS)", host);
++			address->host = INADDR_NONE;
++			return -1;
++		}
++	}
++	memcpy(&address->host, a, 4);            // network order in memory
++	return 0;
++}
++
++TCPsocket SDLNet_TCP_Open(IPaddress* ip)
++{
++	if (!config()) return 0;
++	Uint16 port = (Uint16)((ip->port >> 8) | (ip->port << 8));
++	__dpmi_regs r;
++	if (ip->host == INADDR_ANY) {            // listen
++		dosmemput(my4, 4, __tb);
++		memset(&r, 0, sizeof r);
++		r.x.cx = port;
++		r.x.es = __tb >> 4; r.x.di = __tb & 15;
++		kernel(&r, 19);
++		if (r.x.ax != 0) {
++			char p[8]; snprintf(p, sizeof p, "%u", port);
++			seterr(r.x.ax == 1 ? "can't listen on port %s (vmdos's remote prompt has it, or too many)" :
++			       "can't listen on port %s (no memory)", p);
++			return 0;
++		}
++		Sock* s = new_sock();
++		if (!s) return 0;
++		s->listener = true;
++		s->port = port;
++		s->h = -1;
++		return (TCPsocket)s;
++	}
++	KCfg c;
++	unsigned char d[4];
++	memcpy(d, &ip->host, 4);
++	if (!route(d, port, &c)) return 0;
++	dosmemput(&c, sizeof c, __tb);
++	memset(&r, 0, sizeof r);
++	r.x.es = __tb >> 4; r.x.di = __tb & 15;
++	kernel(&r, 13);
++	if (r.x.ax == 0xffff) { seterr("no free connection in vmdos"); return 0; }
++	int h = r.x.ax, st;
++	unsigned long t0 = now_ticks();
++	while ((st = k_status(h, 0)) == 0) {     // connect() blocks, as SDL_net's
++		if (now_ticks() - t0 > 20 * 18) break;
++		__dpmi_yield();
++	}
++	if (st != 1) {
++		seterr(st == 3 ? "connection refused" : st == 0 ? "no answer" : "connection failed");
++		memset(&r, 0, sizeof r);
++		r.x.dx = h;
++		kernel(&r, 14);
++		return 0;
++	}
++	Sock* s = new_sock();
++	if (!s) return 0;
++	s->h = h;
++	s->peer = *ip;
++	return (TCPsocket)s;
++}
++
++TCPsocket SDLNet_TCP_Accept(TCPsocket server)
++{
++	Sock* l = (Sock*)server;
++	if (!l || !l->listener) return 0;
++	__dpmi_regs r;
++	memset(&r, 0, sizeof r);
++	r.x.cx = l->port;
++	r.x.es = __tb >> 4; r.x.di = __tb & 15;
++	kernel(&r, 20);
++	if (r.x.ax == 0xffff) return 0;
++	Sock* s = new_sock();
++	if (!s) {
++		int h = r.x.ax;
++		memset(&r, 0, sizeof r); r.x.dx = h; kernel(&r, 14);
++		return 0;
++	}
++	s->h = r.x.ax;
++	dosmemget(__tb, 4, &s->peer.host);
++	s->peer.port = (Uint16)((r.x.dx >> 8) | (r.x.dx << 8));
++	return (TCPsocket)s;
++}
++
++IPaddress* SDLNet_TCP_GetPeerAddress(TCPsocket sock)
++{
++	Sock* s = (Sock*)sock;
++	return s && !s->listener ? &s->peer : 0;
++}
++
++int SDLNet_TCP_Send(TCPsocket sock, const void* data, int len)
++{
++	Sock* s = (Sock*)sock;
++	if (!s || s->listener) return -1;
++	const char* p = (const char*)data;
++	int done = 0;
++	unsigned room = _go32_info_block.size_of_transfer_buffer;
++	unsigned long t0 = now_ticks();
++	while (done < len) {
++		unsigned n = (unsigned)(len - done) < room ? (unsigned)(len - done) : room;
++		dosmemput(p + done, n, __tb);
++		__dpmi_regs r;
++		memset(&r, 0, sizeof r);
++		r.x.dx = s->h;
++		r.x.ds = __tb >> 4; r.x.si = __tb & 15;
++		r.x.cx = n;
++		kernel(&r, 15);
++		if (r.x.ax == 0xffff) { seterr("the connection is gone"); return done ? done : -1; }
++		done += r.x.ax;
++		if (r.x.ax < n) {                    // vmdos's buffer is full for now
++			if (now_ticks() - t0 > 10 * 18) break;
++			__dpmi_yield();
++		}
++	}
++	return done;
++}
++
++int SDLNet_TCP_Recv(TCPsocket sock, void* data, int maxlen)
++{
++	Sock* s = (Sock*)sock;
++	if (!s || s->listener || maxlen <= 0) return -1;
++	unsigned room = _go32_info_block.size_of_transfer_buffer;
++	for (;;) {
++		__dpmi_regs r;
++		memset(&r, 0, sizeof r);
++		r.x.dx = s->h;
++		r.x.es = __tb >> 4; r.x.di = __tb & 15;
++		r.x.cx = (unsigned)maxlen < room ? maxlen : room;
++		kernel(&r, 16);
++		if (r.x.cx > 0) { dosmemget(__tb, r.x.cx, data); return r.x.cx; }
++		if (r.x.ax >= 2) return 0;           // closed (2), reset (3), gone (4)
++		__dpmi_yield();                      // SDL_net's blocks; misc_util asks only when ready
++	}
++}
++
++void SDLNet_TCP_Close(TCPsocket sock)
++{
++	Sock* s = (Sock*)sock;
++	if (!s) return;
++	__dpmi_regs r;
++	memset(&r, 0, sizeof r);
++	if (s->listener) { r.x.cx = s->port; kernel(&r, 21); }
++	else { r.x.dx = s->h; kernel(&r, 14); }
++	free(s);
++}
++
++SDLNet_SocketSet SDLNet_AllocSocketSet(int maxsockets)
++{
++	SDLNet_SocketSet set = (SDLNet_SocketSet)calloc(1, sizeof *set);
++	if (!set) return 0;
++	set->s = (Sock**)calloc(maxsockets > 0 ? maxsockets : 1, sizeof(Sock*));
++	if (!set->s) { free(set); return 0; }
++	set->max = maxsockets;
++	return set;
++}
++
++int SDLNet_AddSocket(SDLNet_SocketSet set, SDLNet_GenericSocket sock)
++{
++	if (!set || !sock || set->n >= set->max) return -1;
++	set->s[set->n++] = (Sock*)sock;
++	return set->n;
++}
++
++int SDLNet_DelSocket(SDLNet_SocketSet set, SDLNet_GenericSocket sock)
++{
++	if (!set) return -1;
++	for (int i = 0; i < set->n; i++)
++		if (set->s[i] == (Sock*)sock) {
++			set->s[i] = set->s[--set->n];
++			return set->n;
++		}
++	return -1;
++}
++
++// Ready: data waiting, or the other side closed it (a read then gives 0)
++int SDLNet_CheckSockets(SDLNet_SocketSet set, Uint32 timeout)
++{
++	if (!set) return -1;
++	unsigned long t0 = now_ticks();
++	for (;;) {
++		int n = 0;
++		for (int i = 0; i < set->n; i++) {
++			Sock* s = set->s[i];
++			unsigned waiting = 0;
++			s->ready = 0;
++			if (s->listener) continue;
++			int st = k_status(s->h, &waiting);
++			if (waiting > 0 || st >= 2) { s->ready = 1; n++; }
++		}
++		if (n || !timeout || (now_ticks() - t0) * 55 >= timeout) return n;
++		__dpmi_yield();
++	}
++}
++
++void SDLNet_FreeSocketSet(SDLNet_SocketSet set)
++{
++	if (!set) return;
++	free(set->s);
++	free(set);
++}
++
++#endif
+diff --git a/dosbox/src/misc/cross.cpp b/dosbox/src/misc/cross.cpp
+index f5439c0..d2ea298 100644
+--- a/dosbox/src/misc/cross.cpp
++++ b/dosbox/src/misc/cross.cpp
+@@ -33,6 +33,10 @@
+ #if defined HAVE_SYS_TYPES_H && defined HAVE_PWD_H
+ #include <sys/types.h>
+ #include <pwd.h>
++#ifdef __DJGPP__
++#include <sys/stat.h>
++#include "djfstat.h"
++#endif
+ #endif
+ 
+ #ifdef WIN32

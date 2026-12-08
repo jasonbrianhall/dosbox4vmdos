@@ -26,9 +26,9 @@
 /* #undef C_SSHOT */          /* needs libpng */
 /* #undef C_OPENGL */
 /* #undef C_DDRAW */
-/* #undef C_MODEM */          /* needs SDL_net */
+#define C_MODEM 1             /* on vmdos's own TCP (serialport/sdlnet_dos.cpp) */
 #define C_IPX 1               /* on the PC's IPX driver (ipxhost.cpp), not UDP */
-/* #undef C_DIRECTSERIAL */
+#define C_DIRECTSERIAL 1      /* the PC's UART itself (libserial.cpp, __DJGPP__) */
 /* #undef C_SDL_SOUND */      /* CD images: no MP3/OGG audio tracks, BIN/CUE and ISO are fine */
 /* #undef C_SET_PRIORITY */
 /* #undef C_X11_XKB */

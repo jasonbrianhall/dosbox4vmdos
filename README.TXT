@@ -70,6 +70,27 @@ shows the node DOSBox uses. ipx=true is the default here; an older DOSBOX.CNF
 may still say ipx=false. Any Novell-style IPX driver works the same way on
 a real PC. (dosbox/src/hardware/ipxhost.cpp; compat/SDL_net.h is a stub.)
 
+Serial ports
+------------
+As on a desktop DOSBox, in DOSBOX.CNF's [serial]:
+
+    serial1=modem listenport:2323      a modem: ATDT host:port dials out,
+                                       calls to port 2323 ring (ATA, or
+                                       ATS0=1 to answer by itself)
+    serial1=nullmodem port:2323        waits for another DOSBox to connect
+    serial1=nullmodem server:host port:2323    connects to one
+    serial1=directserial realport:COM2         the PC's own COM2 (COM1-COM4,
+                                       or a base address: realport:2F8)
+
+A terminal program on the modem is a telnet client: ATDT bbs.example.com:23.
+The modem and nullmodem run on vmdos's own TCP (the connections SSH and WGET
+use, with STARTNET's settings in VMTCP.CFG), so they need vmdos and STARTNET
+first; vmdos's kernel listens for them (INT 2Fh AX=564Eh BL=19-21, vmdos
+after v20261207b). directserial drives the UART itself, polled, its
+interrupts off while DOSBox has it; under vmdos COM2 and up are DOS's,
+COM1 too with serial=dos. (dosbox/src/hardware/serialport/sdlnet_dos.cpp,
+libserial.cpp.)
+
 Disk speed
 ----------
 Files on mounted drives are read and written straight on their DOS handles
@@ -78,6 +99,5 @@ after every seek), and stat() is a single DOS find, not DJGPP's dozen calls
 (which counted every entry of a directory each time a file was opened).
 A DOSBOX.CNF from an older version keeps its irq= and [autoexec].
 
-Left out on DOS: OpenGL/overlay output, screenshots/capture (libpng), the
-modem (SDL_net), host CD-ROM drives (CD images work), MP3/OGG CD-audio
+Left out on DOS: OpenGL/overlay output, screenshots/capture (libpng), host CD-ROM drives (CD images work), MP3/OGG CD-audio
 tracks (SDL_sound), the debugger.
