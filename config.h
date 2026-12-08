@@ -48,6 +48,7 @@
 /* #undef HAVE_SYS_SOCKET_H */
 /* #undef HAVE_NETINET_IN_H */
 #define HAVE_PWD_H 1
+#define DIRENT_HAS_D_TYPE 1   /* DJGPP's readdir fills it from the DOS find: no stat per entry */
 #define STDC_HEADERS 1
 
 #if C_ATTRIBUTE_ALWAYS_INLINE

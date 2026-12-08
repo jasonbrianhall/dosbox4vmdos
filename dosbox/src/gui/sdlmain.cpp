@@ -41,6 +41,9 @@
 #include "pic.h"
 #include "timer.h"
 #include "setup.h"
+#ifdef __DJGPP__
+#include <sys/stat.h>
+#endif
 #include "support.h"
 #include "debug.h"
 #include "mapper.h"
@@ -1865,6 +1868,25 @@ static void show_warning(char const * const message) {
 	SDL_Delay(12000);
 }
 
+#ifdef __DJGPP__
+/* A new DOSBOX.CNF starts with an [autoexec] that makes DOSBox look like
+   the DOS it runs on: drive C: is the PC's C:, and it starts there. */
+static const char* const default_autoexec[] = { "@echo off", "mount c c:\\", "c:" };
+static bool PrintConfigWithAutoexec(const char* path) {
+	Section_line* ae = static_cast<Section_line*>(control->GetSection("autoexec"));
+	std::string keep = ae ? ae->data : "";
+	if(ae) for(Bitu i = 0; i < sizeof(default_autoexec) / sizeof(default_autoexec[0]); i++)
+		ae->HandleInputline(default_autoexec[i]);
+	bool ok = control->PrintConfig(path);
+	// written: it's read back in, so don't keep them twice; else run them anyway
+	if(ok && ae) ae->data = keep;
+	return ok;
+}
+#define PrintConfig_new(path) PrintConfigWithAutoexec(path)
+#else
+#define PrintConfig_new(path) control->PrintConfig(path)
+#endif
+
 static void launcheditor() {
 	std::string path,file;
 	Cross::CreatePlatformConfigDir(path);
@@ -2005,6 +2027,12 @@ static void erasemapperfile() {
 
 //extern void UI_Init(void);
 int main(int argc, char* argv[]) {
+#ifdef __DJGPP__
+	/* stat() without what DOSBox never looks at: DJGPP counts every entry of a
+	   directory for its size (and more), so each file a game opened had its
+	   whole directory read again */
+	_djstat_flags |= _STAT_INODE | _STAT_EXEC_EXT | _STAT_EXEC_MAGIC | _STAT_DIRSIZE | _STAT_ROOT_TIME | _STAT_WRITEBIT;
+#endif
 	try {
 		CommandLine com_line(argc,argv);
 		Config myconf(&com_line);
@@ -2148,7 +2176,7 @@ int main(int argc, char* argv[]) {
 			Cross::CreatePlatformConfigDir(config_path);
 			Cross::GetPlatformConfigName(config_file);
 			config_path += config_file;
-			if(control->PrintConfig(config_path.c_str())) {
+			if(PrintConfig_new(config_path.c_str())) {
 				LOG_MSG("CONFIG: Generating default configuration.\nWriting it to %s",config_path.c_str());
 				//Load them as well. Makes relative paths much easier
 				control->ParseConfigFile(config_path.c_str());
@@ -2181,7 +2209,7 @@ int main(int argc, char* argv[]) {
 		Cross::CreatePlatformConfigDir(config_path);
 		Cross::GetPlatformConfigName(config_file);
 		config_path += config_file;
-		if(control->PrintConfig(config_path.c_str())) {
+		if(PrintConfig_new(config_path.c_str())) {
 			LOG_MSG("CONFIG: Generating default configuration.\nWriting it to %s",config_path.c_str());
 			//Load them as well. Makes relative paths much easier
 			control->ParseConfigFile(config_path.c_str());

@@ -29,6 +29,16 @@
 #include "support.h"
 #include "cross.h"
 #include "inout.h"
+#ifdef __DJGPP__
+/* DJGPP's stdio would read a whole 16 KB buffer for each small read after a
+   seek, and a seek costs it three DOS calls: a game reading its data file in
+   small pieces (Duke3D's GRP) read many times the file. The files are
+   unbuffered here and read, written and seeked on the handle itself: one DOS
+   call each, for just what the game asked, as on DOS. */
+#include <unistd.h>
+#include <io.h>
+#endif
+#include "djfstat.h"
 
 
 bool localDrive::FileCreate(DOS_File * * file,char * name,Bit16u /*attributes*/) {
@@ -438,9 +448,15 @@ bool localFile::Read(Bit8u * data,Bit16u * size) {
 		DOS_SetError(DOSERR_ACCESS_DENIED);
 		return false;
 	}
+#ifdef __DJGPP__
+	last_action=READ;
+	int got = read(fileno(fhandle),data,*size);
+	*size = got > 0 ? (Bit16u)got : 0;
+#else
 	if (last_action==WRITE) fseek(fhandle,ftell(fhandle),SEEK_SET);
 	last_action=READ;
 	*size=(Bit16u)fread(data,1,*size,fhandle);
+#endif
 	/* Fake harddrive motion. Inspector Gadget with soundblaster compatible */
 	/* Same for Igor */
 	/* hardrive motion => unmask irq 2. Only do it when it's masked as unmasking is realitively heavy to emulate */
@@ -455,6 +471,14 @@ bool localFile::Write(Bit8u * data,Bit16u * size) {
 		DOS_SetError(DOSERR_ACCESS_DENIED);
 		return false;
 	}
+#ifdef __DJGPP__
+	last_action=WRITE;
+	int fd = fileno(fhandle);
+	if(*size==0) return !ftruncate(fd,lseek(fd,0,SEEK_CUR));
+	int put = write(fd,data,*size);
+	*size = put > 0 ? (Bit16u)put : 0;
+	return true;
+#else
 	if (last_action==READ) fseek(fhandle,ftell(fhandle),SEEK_SET);
 	last_action=WRITE;
 	if(*size==0){  
@@ -465,6 +489,7 @@ bool localFile::Write(Bit8u * data,Bit16u * size) {
 		*size=(Bit16u)fwrite(data,1,*size,fhandle);
 		return true;
     }
+#endif
 }
 
 bool localFile::Seek(Bit32u * pos,Bit32u type) {
@@ -477,6 +502,16 @@ bool localFile::Seek(Bit32u * pos,Bit32u type) {
 	//TODO Give some doserrorcode;
 		return false;//ERROR
 	}
+#ifdef __DJGPP__
+	{
+		int fd = fileno(fhandle);
+		off_t r = lseek(fd,*reinterpret_cast<Bit32s*>(pos),seektype);
+		// Out of file range: to the end (Black Thorne), as below
+		if (r < 0) r = lseek(fd,0,SEEK_END);
+		*pos = (Bit32u)r;
+		return true;
+	}
+#endif
 	int ret=fseek(fhandle,*reinterpret_cast<Bit32s*>(pos),seektype);
 	if (ret!=0) {
 		// Out of file range, pretend everythings ok 
@@ -511,6 +546,9 @@ Bit16u localFile::GetInformation(void) {
 
 localFile::localFile(const char* _name, FILE * handle) {
 	fhandle=handle;
+#ifdef __DJGPP__
+	if (fhandle) setvbuf(fhandle,NULL,_IONBF,0);
+#endif
 	open=true;
 	UpdateDateTimeFromHost();
 

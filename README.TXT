@@ -35,7 +35,9 @@ Tree
     tools/         get-djgpp.sh
 
 The DOSBox patch: DOSBOX.CNF and MAPPER.MAP next to DOSBOX.EXE,
-fullscreen=true and usescancodes=false by default, and cycles / frameskip /
+fullscreen=true and usescancodes=false by default, the Sound Blaster at
+IRQ 5 as vmdos's (A220 I5 D1), a new DOSBOX.CNF's [autoexec] mounting the
+PC's C: as C: and starting there (@echo off, mount c c:\, c:), and cycles / frameskip /
 pause changes shown on screen (DOS has no title bar).
 
 Use
@@ -67,6 +69,14 @@ Inside, don't run IPXNET CONNECT: the game just finds IPX. IPXNET STATUS
 shows the node DOSBox uses. ipx=true is the default here; an older DOSBOX.CNF
 may still say ipx=false. Any Novell-style IPX driver works the same way on
 a real PC. (dosbox/src/hardware/ipxhost.cpp; compat/SDL_net.h is a stub.)
+
+Disk speed
+----------
+Files on mounted drives are read and written straight on their DOS handles
+(one DOS call per read, as a game run on DOS makes; DJGPP's stdio read 16 KB
+after every seek), and stat() is a single DOS find, not DJGPP's dozen calls
+(which counted every entry of a directory each time a file was opened).
+A DOSBOX.CNF from an older version keeps its irq= and [autoexec].
 
 Left out on DOS: OpenGL/overlay output, screenshots/capture (libpng), the
 modem (SDL_net), host CD-ROM drives (CD images work), MP3/OGG CD-audio

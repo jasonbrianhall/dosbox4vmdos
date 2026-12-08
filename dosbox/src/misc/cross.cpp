@@ -33,6 +33,10 @@
 #if defined HAVE_SYS_TYPES_H && defined HAVE_PWD_H
 #include <sys/types.h>
 #include <pwd.h>
+#ifdef __DJGPP__
+#include <sys/stat.h>
+#include "djfstat.h"
+#endif
 #endif
 
 #ifdef WIN32

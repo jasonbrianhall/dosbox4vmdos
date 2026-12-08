@@ -584,7 +584,12 @@ void DOSBOX_Init(void) {
 	Phex->Set_values(ios);
 	Phex->Set_help("The IO address of the soundblaster.");
 
+#ifdef __DJGPP__
+	// vmdos's Sound Blaster is at IRQ 5: the same settings inside DOSBox and out
+	Pint = secprop->Add_int("irq",Property::Changeable::WhenIdle,5);
+#else
 	Pint = secprop->Add_int("irq",Property::Changeable::WhenIdle,7);
+#endif
 	Pint->Set_values(irqssb);
 	Pint->Set_help("The IRQ number of the soundblaster.");
 
