@@ -83,6 +83,18 @@ static void StripSpaces(char*&args,char also) {
 		args++;
 }
 
+/* A name for the long-file-name calls: without its quotes */
+static std::string LFN_Unquote(const char* args) {
+	std::string name(args);
+	size_t b = name.find_first_not_of(" \t");
+	size_t e = name.find_last_not_of(" \t");
+	if (b == std::string::npos) return "";
+	name = name.substr(b, e - b + 1);
+	if (name.size() >= 2 && name[0] == '"' && name[name.size() - 1] == '"')
+		name = name.substr(1, name.size() - 2);
+	return name;
+}
+
 static char* ExpandDot(char*args, char* buffer , size_t bufsize) {
 	if(*args == '.') {
 		if(*(args+1) == 0){
@@ -190,6 +202,16 @@ void DOS_Shell::CMD_DELETE(char * args) {
 
 	char full[DOS_PATHLENGTH];
 	char buffer[CROSS_LEN];
+	if (DOS_LFN_Active()) {
+		/* long names, and wildcards that match them (DEL *.html) */
+		std::string name = LFN_Unquote(args);
+		char lname[CROSS_LEN];
+		safe_strncpy(lname, name.c_str(), CROSS_LEN);
+		char* target = ExpandDot(lname, buffer, CROSS_LEN);
+		if (!*target || !DOS_LFN_Delete(target)) WriteOut(MSG_Get("SHELL_CMD_DEL_ERROR"),target);
+		dos.dta(save_dta);
+		return;
+	}
 	args = ExpandDot(args,buffer, CROSS_LEN);
 	StripSpaces(args);
 	if (!DOS_Canonicalize(args,full)) { WriteOut(MSG_Get("SHELL_ILLEGAL_PATH"));return; }
@@ -238,6 +260,19 @@ void DOS_Shell::CMD_RENAME(char * args){
 	char * arg1=StripWord(args);
 	StripSpaces(args);
 	if (!*args) {SyntaxError();return;}
+	if (DOS_LFN_Active()) {
+		/* REN "Old Name.txt" "New Name.txt": the new one in the old one's directory */
+		std::string to = LFN_Unquote(args);
+		if (!strpbrk(to.c_str(), "\\/:")) {
+			const char* sep = strrchr(arg1, '\\');
+			const char* sep2 = strrchr(arg1, '/');
+			if (!sep || (sep2 && sep2 > sep)) sep = sep2;
+			if (!sep && arg1[0] && arg1[1] == ':') sep = arg1 + 1;
+			if (sep) to = std::string(arg1, sep - arg1 + 1) + to;
+		}
+		DOS_LFN_Rename(arg1, to.c_str());
+		return;
+	}
 	char* slash = strrchr(arg1,'\\');
 	if (slash) { 
 		/* If directory specified (crystal caves installer)
@@ -306,9 +341,7 @@ void DOS_Shell::CMD_EXIT(char * args) {
 
 /* CD "Long Name" (quotes optional), when DOS has long names */
 static bool CD_LongName(const char* args) {
-	std::string name(args);
-	if (name.size() >= 2 && name[0] == '"' && name[name.size() - 1] == '"')
-		name = name.substr(1, name.size() - 2);
+	std::string name = LFN_Unquote(args);
 	char shortname[DOS_PATHLENGTH];
 	if (!DOS_LFN_ToShort(name.c_str(), shortname, sizeof shortname)) return false;
 	Bit16u err = dos.errorcode;
@@ -380,6 +413,12 @@ void DOS_Shell::CMD_MKDIR(char * args) {
 		WriteOut(MSG_Get("SHELL_ILLEGAL_SWITCH"),rem);
 		return;
 	}
+	if (DOS_LFN_Active()) {
+		/* MKDIR "Long Name": quotes kept spaces in one name */
+		std::string name = LFN_Unquote(args);
+		if (!DOS_LFN_MakeDir(name.c_str())) WriteOut(MSG_Get("SHELL_CMD_MKDIR_ERROR"),args);
+		return;
+	}
 	if (!DOS_MakeDir(args)) {
 		WriteOut(MSG_Get("SHELL_CMD_MKDIR_ERROR"),args);
 	}
@@ -391,6 +430,11 @@ void DOS_Shell::CMD_RMDIR(char * args) {
 	char * rem=ScanCMDRemain(args);
 	if (rem) {
 		WriteOut(MSG_Get("SHELL_ILLEGAL_SWITCH"),rem);
+		return;
+	}
+	if (DOS_LFN_Active()) {
+		std::string name = LFN_Unquote(args);
+		if (!DOS_LFN_RemoveDir(name.c_str())) WriteOut(MSG_Get("SHELL_CMD_RMDIR_ERROR"),args);
 		return;
 	}
 	if (!DOS_RemoveDir(args)) {
@@ -645,7 +689,11 @@ void DOS_Shell::CMD_COPY(char * args) {
 				if (source_x[source_x_len-1]==':') has_drive_spec = true;
 			}
 			if (!has_drive_spec  && !strpbrk(source_p,"*?") ) { //doubt that fu*\*.* is valid
-				if (DOS_FindFirst(source_p,0xffff & ~DOS_ATTR_VOLUME)) {
+				/* a long name: its 8.3 path */
+				char lfnshort[DOS_PATHLENGTH];
+				if (DOS_LFN_Active() && DOS_LFN_ToShort(source_x, lfnshort, sizeof lfnshort))
+					safe_strncpy(source_x, lfnshort, CROSS_LEN);
+				if (DOS_FindFirst(source_x,0xffff & ~DOS_ATTR_VOLUME)) {
 					dta.GetResult(name,size,date,time,attr);
 					if (attr & DOS_ATTR_DIRECTORY)
 						strcat(source_x,"\\*.*");
@@ -671,6 +719,22 @@ void DOS_Shell::CMD_COPY(char * args) {
 	}
 	//If no target => default target with concat flag true to detect a+b+c
 	if(target.filename.size() == 0) target = copysource(defaulttarget,true);
+
+	/* Long names: an existing target by its 8.3 path; a new long one made
+	   (empty) once the first source is there, and then by its 8.3 path */
+	bool lfn = DOS_LFN_Active();
+	if (lfn && !strpbrk(target.filename.c_str(), "*?")) {
+		char lfnshort[DOS_PATHLENGTH];
+		const std::string& t = target.filename;
+		bool is_dir_name = t.empty() || t[t.size()-1] == '\\' || t[t.size()-1] == ':' || t == "." || t == "..";
+		if (DOS_LFN_ToShort(t.c_str(), lfnshort, sizeof lfnshort)) {
+			target.filename = lfnshort;
+		} else if (!is_dir_name && sources.size() &&
+		           DOS_FindFirst(const_cast<char*>(sources[0].filename.c_str()),0xffff & ~DOS_ATTR_VOLUME) &&
+		           DOS_LFN_PrepareCreate(t.c_str(), lfnshort, sizeof lfnshort)) {
+			target.filename = lfnshort;
+		}
+	}
 
 	copysource oldsource;
 	copysource source;
@@ -731,6 +795,14 @@ void DOS_Shell::CMD_COPY(char * args) {
 		Bit16u sourceHandle,targetHandle;
 		char nameTarget[DOS_PATHLENGTH];
 		char nameSource[DOS_PATHLENGTH];
+
+		/* Copying into a directory: the files keep their long names */
+		std::vector<std::pair<std::string, std::string> > sourcelong;
+		if (lfn && !target_is_file && pathSource[0] && pathSource[1] == ':') {
+			std::string sdir(pathSource + 3);
+			if (!sdir.empty() && sdir[sdir.size()-1] == '\\') sdir.erase(sdir.size()-1);
+			DOS_LFN_LongNames((Bit8u)(pathSource[0] - 'A'), sdir.c_str(), sourcelong);
+		}
 		
 		bool second_file_of_current_source = false;
 		while (ret) {
@@ -743,7 +815,17 @@ void DOS_Shell::CMD_COPY(char * args) {
 				if (DOS_OpenFile(nameSource,0,&sourceHandle)) {
 					// Create Target or open it if in concat mode
 					strcpy(nameTarget,pathTarget);
-					if (nameTarget[strlen(nameTarget)-1]=='\\') strcat(nameTarget,name);
+					if (nameTarget[strlen(nameTarget)-1]=='\\') {
+						strcat(nameTarget,name);
+						for (size_t ln = 0; ln < sourcelong.size(); ln++) {
+							if (sourcelong[ln].first != name) continue;
+							std::string longtarget = std::string(pathTarget) + sourcelong[ln].second;
+							char lfnshort[DOS_PATHLENGTH];
+							if (DOS_LFN_PrepareCreate(longtarget.c_str(), lfnshort, sizeof lfnshort))
+								strcpy(nameTarget, lfnshort);
+							break;
+						}
+					}
 
 					//Special variable to ensure that copy * a_file, where a_file is not a directory concats.
 					bool special = second_file_of_current_source && target_is_file;
@@ -964,7 +1046,10 @@ void DOS_Shell::CMD_TYPE(char * args) {
 	char * word;
 nextfile:
 	word=StripWord(args);
-	if (!DOS_OpenFile(word,0,&handle)) {
+	char lfnshort[DOS_PATHLENGTH];
+	if (DOS_LFN_Active() && DOS_LFN_ToShort(word, lfnshort, sizeof lfnshort) && DOS_OpenFile(lfnshort,0,&handle)) {
+		/* a long name */
+	} else if (!DOS_OpenFile(word,0,&handle)) {
 		WriteOut(MSG_Get("SHELL_CMD_FILE_NOT_FOUND"),word);
 		return;
 	}

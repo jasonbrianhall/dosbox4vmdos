@@ -123,6 +123,12 @@ bool DOS_GetFileDate(Bit16u entry, Bit16u* otime, Bit16u* odate);
 extern bool dos_lfn_enabled;
 bool DOS_LFN_Handler(void);
 bool DOS_LFN_ToShort(const char* name, char* out, size_t size);
+bool DOS_LFN_Active(void);
+bool DOS_LFN_MakeDir(const char* name);
+bool DOS_LFN_RemoveDir(const char* name);
+bool DOS_LFN_Rename(const char* oldname, const char* newname);
+bool DOS_LFN_Delete(const char* name);
+bool DOS_LFN_PrepareCreate(const char* name, char* out, size_t size);
 bool DOS_LFN_LongNames(Bit8u drive, const char* shortdir, std::vector<std::pair<std::string, std::string> >& out);
 
 /* Routines for Drive Class */
