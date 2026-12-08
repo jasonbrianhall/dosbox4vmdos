@@ -29,7 +29,7 @@ Tree
     config.h       DOSBox's config.h for DJGPP, by hand
     djgpp.djl      DJGPP's linker script, .gnu.linkonce.b.* moved into .data
                    (else all 30 MB of .bss is stored in the EXE)
-    compat/        libgen.h, which DJGPP lacks (empty)
+    compat/        libgen.h, which DJGPP lacks (empty); SDL_net.h, a stub (no UDP)
     test/          SPEED.COM: loops per second, as a CPU-timed game sees it;
                    MOUSE.COM: the INT 33h mouse position and buttons
     tools/         get-djgpp.sh
@@ -50,6 +50,24 @@ Set cycles= in DOSBOX.CNF (written next to DOSBOX.EXE on the first run), or
 Ctrl+F11 / Ctrl+F12 while it runs; the new speed shows in the top-right
 corner. core=dynamic works.
 
-Left out on DOS: OpenGL/overlay output, screenshots/capture (libpng), IPX
-and modem (SDL_net), host CD-ROM drives (CD images work), MP3/OGG CD-audio
+IPX (network games)
+-------------------
+DOS has no UDP, so DOSBox's own IPXNET can't run here. Instead DOSBox's IPX
+goes out through the PC's IPX driver: load VMIPX before DOSBOX, and a game
+in DOSBox is on the same IPX network as one run straight on the PC. Under
+vmdos, VMIPXBOX (on mTCP's settings from STARTNET) bridges that network to
+DOSBox IPXNET players on other computers:
+
+    C:\> STARTNET
+    C:\> VMIPX
+    C:\> VMIPXBOX CONNECT 192.168.1.20        (or VMIPXBOX SERVER)
+    C:\> DOSBOX
+
+Inside, don't run IPXNET CONNECT: the game just finds IPX. IPXNET STATUS
+shows the node DOSBox uses. ipx=true is the default here; an older DOSBOX.CNF
+may still say ipx=false. Any Novell-style IPX driver works the same way on
+a real PC. (dosbox/src/hardware/ipxhost.cpp; compat/SDL_net.h is a stub.)
+
+Left out on DOS: OpenGL/overlay output, screenshots/capture (libpng), the
+modem (SDL_net), host CD-ROM drives (CD images work), MP3/OGG CD-audio
 tracks (SDL_sound), the debugger.

@@ -287,6 +287,7 @@ SRCS = \
   src/hardware/vga_seq.cpp src/hardware/vga_xga.cpp src/hardware/vga_s3.cpp src/hardware/vga_tseng.cpp \
   src/hardware/vga_paradise.cpp src/hardware/cmos.cpp src/hardware/disney.cpp src/hardware/gus.cpp \
   src/hardware/mpu401.cpp src/hardware/dbopl.cpp \
+  src/hardware/ipx.cpp src/hardware/ipxserver.cpp src/hardware/ipxhost.cpp \
   src/hardware/mame/fmopl.cpp src/hardware/mame/saa1099.cpp src/hardware/mame/sn76496.cpp \
   src/hardware/mame/ymdeltat.cpp src/hardware/mame/ymf262.cpp \
   src/hardware/serialport/serialdummy.cpp src/hardware/serialport/serialport.cpp \

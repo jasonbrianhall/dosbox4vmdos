@@ -772,8 +772,14 @@ void DOSBOX_Init(void) {
 	secprop->AddInitFunction(&CDROM_Image_Init);
 #if C_IPX
 	secprop=control->AddSection_prop("ipx",&IPX_Init,true);
+#ifdef __DJGPP__
+	// on DOS it goes out through the PC's IPX driver (VMIPX), when there is one
+	Pbool = secprop->Add_bool("ipx",Property::Changeable::WhenIdle, true);
+	Pbool->Set_help("Enable IPX emulation, on the PC's own IPX driver (load VMIPX before DOSBOX).");
+#else
 	Pbool = secprop->Add_bool("ipx",Property::Changeable::WhenIdle, false);
 	Pbool->Set_help("Enable ipx over UDP/IP emulation.");
+#endif
 #endif
 //	secprop->AddInitFunction(&CREDITS_Init);
 

@@ -40,6 +40,11 @@
 #include "SDL_net.h"
 #include "programs.h"
 #include "pic.h"
+#ifdef __DJGPP__
+#include "ipxhost.h"
+#else
+static inline bool IPXHOST_Active(void) { return false; }
+#endif
 
 #define SOCKTABLESIZE	150 // DOS IPX driver was limited to 150 open sockets
 
@@ -294,6 +299,16 @@ static void OpenSocket(void) {
 		} 
 	}
 
+#ifdef __DJGPP__
+	if(IPXHOST_Active()) {
+		Bit8u err = IPXHOST_Open(sockNum);
+		if(err) {
+			LOG_MSG("IPX: the IPX driver couldn't open socket %4x (%2x)", sockNum, err);
+			reg_al = 0xfe; // Socket table full
+			return;
+		}
+	}
+#endif
 	opensockets[socketCount] = sockNum;
 	socketCount++;
 
@@ -308,6 +323,9 @@ static void CloseSocket(void) {
 
 	sockNum = swapByte(reg_dx);
 	if(!sockInUse(sockNum)) return;
+#ifdef __DJGPP__
+	IPXHOST_Close(sockNum);
+#endif
 
 	for(i=0;i<socketCount-1;i++) {
 		if (opensockets[i] == sockNum) {
@@ -457,6 +475,9 @@ static void handleIpxRequest(void) {
 			break;
 		case 0x0009:		// Get internetwork address
 		{
+#ifdef __DJGPP__
+			if(IPXHOST_Active()) IPXHOST_GetAddress((Bit8u *)&localIpxAddr);
+#endif
 			LOG_IPX("IPX: Get internetwork address %2x:%2x:%2x:%2x:%2x:%2x",
 				localIpxAddr.netnode[5], localIpxAddr.netnode[4],
 				localIpxAddr.netnode[3], localIpxAddr.netnode[2],
@@ -610,6 +631,40 @@ static void IPX_ClientLoop(void) {
 }
 
 
+#ifdef __DJGPP__
+static void IPX_HostLoop(void) {
+	static Bitu ticks;
+	IPXHOST_Poll(receivePacket);
+	// the driver's node can change (vmdos's IPXNET registers this PC): follow it
+	if(++ticks % 1000 == 0) IPXHOST_GetAddress((Bit8u *)&localIpxAddr);
+}
+
+static bool IPX_HostStart(void) {
+	if(!IPXHOST_Init()) return false;
+	IPXHOST_GetAddress((Bit8u *)&localIpxAddr);
+	incomingPacket.connected = true;
+	TIMER_AddTickHandler(&IPX_HostLoop);
+	LOG_MSG("IPX: on the PC's IPX driver, node %02x:%02x:%02x:%02x:%02x:%02x", CONVIPX(localIpxAddr.netnode));
+	return true;
+}
+
+static void IPX_HostStop(void) {
+	if(!IPXHOST_Active()) return;
+	TIMER_DelTickHandler(&IPX_HostLoop);
+	IPXHOST_Shutdown();
+	incomingPacket.connected = false;
+}
+
+static const char ipx_host_help[] =
+	"On DOS, DOSBox's IPX goes out through the PC's own IPX driver.\n"
+	"Load it before DOSBOX, and under vmdos join a DOSBox IPXNET server with\n"
+	"VMIPXBOX (it runs on mTCP's settings from STARTNET):\n\n"
+	"  STARTNET\n"
+	"  VMIPX\n"
+	"  VMIPXBOX CONNECT host [port]    (or VMIPXBOX SERVER [port])\n"
+	"  DOSBOX\n\n";
+#endif
+
 void DisconnectFromServer(bool unexpected) {
 	if(unexpected) LOG_MSG("IPX: Server disconnected unexpectedly");
 	if(incomingPacket.connected) {
@@ -700,6 +755,17 @@ static void sendPacket(ECBClass* sendecb) {
 		if(immedAddr[m]!=0xff) islocalbroadcast=false;
 	}
 	LOG_IPX("SEND crc:%2x",packetCRC(&outbuffer[0], packetsize));
+#ifdef __DJGPP__
+	if(!isloopback && IPXHOST_Active()) {
+		if(!IPXHOST_Send(&outbuffer[0], packetsize, immedAddr)) {
+			LOG_MSG("IPX: the IPX driver couldn't send a packet");
+			sendecb->setCompletionFlag(COMP_HARDWAREERROR);
+			sendecb->NotifyESR();
+			return;
+		}
+		sendecb->setCompletionFlag(COMP_SUCCESS);
+	} else
+#endif
 	if(!isloopback) {
 		outPacket.channel = UDPChannel;
 		outPacket.data = (Uint8 *)&outbuffer[0];
@@ -918,6 +984,31 @@ public:
 		}
 		
 		if(cmd->FindCommand(1, temp_line)) {
+#ifdef __DJGPP__
+			if(strcasecmp("status", temp_line.c_str()) == 0) {
+				WriteOut("IPX Tunneling Status:\n\n");
+				if(IPXHOST_Active()) {
+					IPXHOST_GetAddress((Bit8u *)&localIpxAddr);
+					WriteOut("On the PC's IPX driver: network %02x%02x%02x%02x, node %02x:%02x:%02x:%02x:%02x:%02x\n",
+						localIpxAddr.netnum[0], localIpxAddr.netnum[1], localIpxAddr.netnum[2], localIpxAddr.netnum[3],
+						CONVIPX(localIpxAddr.netnode));
+					WriteOut("Sockets open: %d\n\n", IPXHOST_OpenCount());
+					WriteOut("Under vmdos, VMIPXBOX (outside DOSBox) shows the IPXNET link.\n");
+				} else {
+					WriteOut("No IPX driver was found when DOSBox started.\n\n");
+					WriteOut(ipx_host_help);
+				}
+				return;
+			}
+			if(strcasecmp("help", temp_line.c_str()) != 0) {
+				if(IPXHOST_Active())
+					WriteOut("Not needed here: DOSBox is on the PC's IPX driver.\n\n");
+				else
+					WriteOut("No IPX driver was found when DOSBox started (DOS has no UDP for IPXNET).\n\n");
+				WriteOut(ipx_host_help);
+				return;
+			}
+#endif
 			if(strcasecmp("help", temp_line.c_str()) == 0) {
 				if(!cmd->FindCommand(2, temp_line)) {
 					WriteOut("The following are valid IPXNET commands:\n\n");
@@ -1108,6 +1199,10 @@ public:
 		isIpxConnected = false;
 		IPX_NetworkInit();
 
+#ifdef __DJGPP__
+		if(!IPX_HostStart())
+			LOG_MSG("IPX: no IPX driver found (load VMIPX before DOSBOX); games will see IPX without a network");
+#endif
 		DOS_AddMultiplexHandler(IPX_Multiplex);
 
 		callback_ipx.Install(&IPX_Handler,CB_RETF,"IPX Handler");
@@ -1169,6 +1264,9 @@ public:
 			isIpxServer = false;
 			IPX_StopServer();
 		}
+#ifdef __DJGPP__
+		IPX_HostStop();
+#endif
 		DisconnectFromServer(false);
 
 		DOS_DelMultiplexHandler(IPX_Multiplex);

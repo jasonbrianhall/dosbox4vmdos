@@ -27,7 +27,7 @@
 /* #undef C_OPENGL */
 /* #undef C_DDRAW */
 /* #undef C_MODEM */          /* needs SDL_net */
-/* #undef C_IPX */            /* needs SDL_net */
+#define C_IPX 1               /* on the PC's IPX driver (ipxhost.cpp), not UDP */
 /* #undef C_DIRECTSERIAL */
 /* #undef C_SDL_SOUND */      /* CD images: no MP3/OGG audio tracks, BIN/CUE and ISO are fine */
 /* #undef C_SET_PRIORITY */
