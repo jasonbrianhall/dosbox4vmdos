@@ -270,7 +270,7 @@ SRCS = \
   src/cpu/callback.cpp src/cpu/cpu.cpp src/cpu/flags.cpp src/cpu/modrm.cpp \
   src/cpu/core_full.cpp src/cpu/paging.cpp src/cpu/core_normal.cpp src/cpu/core_simple.cpp \
   src/cpu/core_prefetch.cpp src/cpu/core_dyn_x86.cpp src/cpu/core_dynrec.cpp \
-  src/dos/dos.cpp src/dos/dos_devices.cpp src/dos/dos_execute.cpp src/dos/dos_files.cpp \
+  src/dos/dos.cpp src/dos/dos_lfn.cpp src/dos/dos_devices.cpp src/dos/dos_execute.cpp src/dos/dos_files.cpp \
   src/dos/dos_ioctl.cpp src/dos/dos_memory.cpp src/dos/dos_misc.cpp src/dos/dos_classes.cpp \
   src/dos/dos_programs.cpp src/dos/dos_tables.cpp src/dos/drives.cpp src/dos/drive_virtual.cpp \
   src/dos/drive_local.cpp src/dos/drive_cache.cpp src/dos/drive_fat.cpp src/dos/drive_iso.cpp \

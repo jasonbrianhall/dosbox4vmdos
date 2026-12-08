@@ -91,6 +91,23 @@ interrupts off while DOSBox has it; under vmdos COM2 and up are DOS's,
 COM1 too with serial=dos. (dosbox/src/hardware/serialport/sdlnet_dos.cpp,
 libserial.cpp.)
 
+Long file names
+---------------
+Programs in DOSBox get long file names, as DOSLFN or Windows 9x give them:
+INT 21h AX=71xxh (open/create 716Ch, find 714Eh/714Fh/71A1h, MKDIR, RMDIR,
+CHDIR, delete, rename, attributes 7143h, current directory 7147h, true name
+7160h, volume info 71A0h, 71A6h-71A8h). DJGPP programs use them by
+themselves; DIR shows each long name after its 8.3 alias (LONGNA~1.TXT),
+and CD takes long names (CD Program Files, or in quotes). The names are the
+mounted directory's own: what a program in DOSBox names "Saved Game 1.sav"
+is "Saved Game 1.sav" on the PC.
+
+They need long names on the PC as well, so load DOSLFN before DOSBOX (or
+run it under Windows 9x); without them programs are told "not supported"
+(AX=7100h) and use 8.3 names, as before. Disk and CD images and Z: answer
+with their 8.3 names. lfn=false in DOSBOX.CNF's [dos] turns them off.
+(dosbox/src/dos/dos_lfn.cpp.)
+
 Disk speed
 ----------
 Files on mounted drives are read and written straight on their DOS handles

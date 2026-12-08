@@ -1135,7 +1135,8 @@ static Bitu DOS_21Handler(void) {
 		}
 		break;
 
-	case 0x71:					/* Unknown probably 4dos detection */
+	case 0x71:					/* Long file names (dos_lfn.cpp); else unsupported */
+		if (DOS_LFN_Handler()) break;
 		reg_ax=0x7100;
 		CALLBACK_SCF(true); //Check this! What needs this ? See default case
 		LOG(LOG_DOSMISC,LOG_NORMAL)("DOS:Windows long file name support call %2X",reg_al);
@@ -1243,6 +1244,9 @@ public:
 		//	int 0x10
 		//	pop ax
 		//	iret
+
+		Section_prop* section=static_cast<Section_prop*>(configuration);
+		dos_lfn_enabled=section->Get_bool("lfn");
 
 		DOS_SetupFiles();								/* Setup system File tables */
 		DOS_SetupDevices();							/* Setup dos devices */

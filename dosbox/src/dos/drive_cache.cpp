@@ -103,6 +103,26 @@ void DOS_Drive_Cache::EmptyCache(void) {
 	SetBaseDir(basePath);
 }
 
+bool DOS_Drive_Cache::ListLongNames(const char* path, std::vector<LongNameEntry>& entries) {
+	char dir[CROSS_LEN];
+	char expand[CROSS_LEN];
+	entries.clear();
+	safe_strncpy(dir,path,CROSS_LEN-1);
+	size_t len = strlen(dir);
+	if (!len || dir[len-1]!=CROSS_FILESPLIT) { dir[len]=CROSS_FILESPLIT; dir[len+1]=0; }
+	CFileInfo* curDir = FindDirInfo(dir,expand);
+	if (!curDir) return false;
+	entries.reserve(curDir->fileList.size());
+	for (Bitu i=0; i<curDir->fileList.size(); i++) {
+		LongNameEntry e;
+		e.shortname = curDir->fileList[i]->shortname;
+		e.longname  = curDir->fileList[i]->orgname;
+		e.isDir     = curDir->fileList[i]->isDir;
+		entries.push_back(e);
+	}
+	return true;
+}
+
 void DOS_Drive_Cache::SetLabel(const char* vname,bool cdrom,bool allowupdate) {
 /* allowupdate defaults to true. if mount sets a label then allowupdate is 
  * false and will this function return at once after the first call.

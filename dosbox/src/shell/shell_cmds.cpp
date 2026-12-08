@@ -304,6 +304,19 @@ void DOS_Shell::CMD_EXIT(char * args) {
 	exit = true;
 }
 
+/* CD "Long Name" (quotes optional), when DOS has long names */
+static bool CD_LongName(const char* args) {
+	std::string name(args);
+	if (name.size() >= 2 && name[0] == '"' && name[name.size() - 1] == '"')
+		name = name.substr(1, name.size() - 2);
+	char shortname[DOS_PATHLENGTH];
+	if (!DOS_LFN_ToShort(name.c_str(), shortname, sizeof shortname)) return false;
+	Bit16u err = dos.errorcode;
+	bool ok = DOS_ChangeDir(shortname);
+	if (!ok) dos.errorcode = err;
+	return ok;
+}
+
 void DOS_Shell::CMD_CHDIR(char * args) {
 	HELP("CHDIR");
 	StripSpaces(args);
@@ -326,7 +339,7 @@ void DOS_Shell::CMD_CHDIR(char * args) {
 		WriteOut("%c:\\%s\n",toupper(targetdisplay),dir);
 		if(drive == 'Z')
 			WriteOut(MSG_Get("SHELL_CMD_CHDIR_HINT"),toupper(targetdisplay));
-	} else 	if (!DOS_ChangeDir(args)) {
+	} else 	if (!CD_LongName(args) && !DOS_ChangeDir(args)) {
 		/* Changedir failed. Check if the filename is longer then 8 and/or contains spaces */
 	   
 		std::string temps(args),slashpart;
@@ -482,6 +495,13 @@ void DOS_Shell::CMD_DIR(char * args) {
 	dos.dta(dos.tables.tempdta);
 	DOS_DTA dta(dos.dta());
 	bool ret=DOS_FindFirst(args,0xffff & ~DOS_ATTR_VOLUME);
+	/* With long names on: each one after its 8.3 name, as on Windows 9x */
+	std::vector<std::pair<std::string, std::string> > longnames;
+	if (ret && !optB && !optW) {
+		std::string shortdir(path + 3);
+		if (!shortdir.empty() && shortdir[shortdir.size() - 1] == '\\') shortdir.erase(shortdir.size() - 1);
+		DOS_LFN_LongNames((Bit8u)(path[0] - 'A'), shortdir.c_str(), longnames);
+	}
 	if (!ret) {
 		if (!optB) WriteOut(MSG_Get("SHELL_CMD_FILE_NOT_FOUND"),args);
 		dos.dta(save_dta);
@@ -502,6 +522,9 @@ void DOS_Shell::CMD_DIR(char * args) {
 				WriteOut("%s\n",name);
 			}
 		} else {
+			const char* longname = "";
+			for (size_t ln = 0; ln < longnames.size(); ln++)
+				if (longnames[ln].first == name) { longname = longnames[ln].second.c_str(); break; }
 			char * ext = empty_string;
 			if (!optW && (name[0] != '.')) {
 				ext = strrchr(name, '.');
@@ -522,7 +545,7 @@ void DOS_Shell::CMD_DIR(char * args) {
 						for (size_t i=14-namelen;i>0;i--) WriteOut(" ");
 					}
 				} else {
-					WriteOut("%-8s %-3s   %-16s %02d-%02d-%04d %2d:%02d\n",name,ext,"<DIR>",day,month,year,hour,minute);
+					WriteOut("%-8s %-3s   %-16s %02d-%02d-%04d %2d:%02d%s%s\n",name,ext,"<DIR>",day,month,year,hour,minute,*longname?" ":"",longname);
 				}
 				dir_count++;
 			} else {
@@ -530,7 +553,7 @@ void DOS_Shell::CMD_DIR(char * args) {
 					WriteOut("%-16s",name);
 				} else {
 					FormatNumber(size,numformat);
-					WriteOut("%-8s %-3s   %16s %02d-%02d-%04d %2d:%02d\n",name,ext,numformat,day,month,year,hour,minute);
+					WriteOut("%-8s %-3s   %16s %02d-%02d-%04d %2d:%02d%s%s\n",name,ext,numformat,day,month,year,hour,minute,*longname?" ":"",longname);
 				}
 				file_count++;
 				byte_count+=size;

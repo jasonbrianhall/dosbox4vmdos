@@ -2026,6 +2026,15 @@ static void erasemapperfile() {
 
 
 //extern void UI_Init(void);
+#ifdef __DJGPP__
+/* Host names as DOS has them: README.TXT stays README.TXT. By default
+   DJGPP's readdir() lowercases 8.3 names when DOS has long names (DOSLFN),
+   and then every 8.3 file would look like it has a long name of its own
+   to programs using DOSBox's long file names (dos_lfn.cpp). */
+#include <crt0.h>
+int _crt0_startup_flags = _CRT0_FLAG_PRESERVE_FILENAME_CASE;
+#endif
+
 int main(int argc, char* argv[]) {
 #ifdef __DJGPP__
 	/* stat() without what DOSBox never looks at: DJGPP counts every entry of a

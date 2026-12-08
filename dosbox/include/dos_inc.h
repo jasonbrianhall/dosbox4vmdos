@@ -119,6 +119,12 @@ bool DOS_DuplicateEntry(Bit16u entry,Bit16u * newentry);
 bool DOS_ForceDuplicateEntry(Bit16u entry,Bit16u newentry);
 bool DOS_GetFileDate(Bit16u entry, Bit16u* otime, Bit16u* odate);
 
+/* Long file names: INT 21h AX=71xxh (dos_lfn.cpp) */
+extern bool dos_lfn_enabled;
+bool DOS_LFN_Handler(void);
+bool DOS_LFN_ToShort(const char* name, char* out, size_t size);
+bool DOS_LFN_LongNames(Bit8u drive, const char* shortdir, std::vector<std::pair<std::string, std::string> >& out);
+
 /* Routines for Drive Class */
 bool DOS_OpenFile(char const * name,Bit8u flags,Bit16u * entry,bool fcb = false);
 bool DOS_OpenFileExtended(char const * name, Bit16u flags, Bit16u createAttr, Bit16u action, Bit16u *entry, Bit16u* status);
